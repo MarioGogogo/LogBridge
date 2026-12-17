@@ -264,8 +264,6 @@ var LogBridgeClient = class {
     sock.onOpen(() => {
       if (this.socket !== sock || this.isDestroyed)
         return;
-      this.isConnected = true;
-      this.reconnectAttempts = 0;
       this.sendMessage({
         type: "client:hello",
         payload: {
@@ -280,9 +278,8 @@ var LogBridgeClient = class {
           methods: this.getMethodDescriptors()
         }
       });
-      this.startHeartbeat();
-      this.flush();
-      this.notifyConnectionChange("connected");
+      if (!this.options.waitForWelcome)
+        this.markConnected();
     });
     sock.onMessage((raw) => {
       if (this.socket !== sock || this.isDestroyed)
@@ -528,14 +525,29 @@ var LogBridgeClient = class {
   }
   handleHubMessage(msg) {
     return __async(this, null, function* () {
+      var _a;
       if (msg.type === "hub:replaced") {
         this.destroy();
+        return;
+      }
+      if (!this.isConnected) {
+        if (msg.type === "hub:welcome" && ((_a = msg.payload) == null ? void 0 : _a.clientId) === this.clientId) {
+          this.markConnected();
+          this.syncMethodsToHub();
+        }
         return;
       }
       if (msg.type === "rpc:request") {
         yield this.executeRpc(msg.payload);
       }
     });
+  }
+  markConnected() {
+    this.isConnected = true;
+    this.reconnectAttempts = 0;
+    this.startHeartbeat();
+    this.flush();
+    this.notifyConnectionChange("connected");
   }
   executeRpc(req) {
     return __async(this, null, function* () {
@@ -601,7 +613,7 @@ var LogBridgeClient = class {
     });
   }
   sendMessage(msg) {
-    if (!this.socket || !this.isConnected)
+    if (!this.socket || !this.isConnected && msg.type !== "client:hello")
       return;
     try {
       this.socket.send(JSON.stringify(msg));
@@ -677,8 +689,18 @@ function parseMaybeJson(text) {
   }
   return fullText;
 }
+var WebClient = class extends LogBridgeClient {
+  constructor() {
+    super(...arguments);
+    __publicField(this, "cleanups", []);
+  }
+  destroy() {
+    for (const cleanup of this.cleanups.splice(0)) cleanup();
+    super.destroy();
+  }
+};
 function initWebLogBridge(options) {
-  const client = new LogBridgeClient(__spreadProps(__spreadValues({}, options), {
+  const client = new WebClient(__spreadProps(__spreadValues({}, options), {
     platform: "webview",
     deviceName: options.deviceName || detectWebDeviceName(),
     userAgent: typeof navigator !== "undefined" ? navigator.userAgent : void 0
@@ -687,11 +709,32 @@ function initWebLogBridge(options) {
     return client;
   }
   if (options.hookErrors !== false) {
-    window.addEventListener("error", (event) => {
-      client.logError(event.error || new Error(event.message), "Window Error");
-    });
-    window.addEventListener("unhandledrejection", (event) => {
+    const onError = (event) => {
+      var _a, _b;
+      const target = event.target;
+      if (target instanceof HTMLScriptElement || target instanceof HTMLLinkElement || target instanceof HTMLImageElement) {
+        const source = target instanceof HTMLLinkElement ? target.href : target instanceof HTMLImageElement ? target.currentSrc || target.src : target.src;
+        if (!source) return;
+        const url = source.replace(new RegExp("^(data|blob):.*", "is"), "$1:[omitted]").split(/[?#]/)[0];
+        client.log("error", `\u8D44\u6E90\u52A0\u8F7D\u5931\u8D25 [${target.tagName}] ${url}`, {
+          category: "error",
+          payload: { tag: target.tagName, url, page: location.pathname }
+        });
+        return;
+      }
+      if (!(event instanceof ErrorEvent)) return;
+      const file = (_a = event.filename) == null ? void 0 : _a.split(/[?#]/)[0];
+      const position = file ? ` (${file}:${event.lineno}:${event.colno})` : "";
+      client.logError((_b = event.error) != null ? _b : event.message, `Window Error${position}`);
+    };
+    const onRejection = (event) => {
       client.logError(event.reason, "Unhandled Promise Rejection");
+    };
+    window.addEventListener("error", onError, true);
+    window.addEventListener("unhandledrejection", onRejection);
+    client.cleanups.push(() => {
+      window.removeEventListener("error", onError, true);
+      window.removeEventListener("unhandledrejection", onRejection);
     });
   }
   if (options.hookNetwork !== false) {
@@ -788,8 +831,9 @@ function initWebLogBridge(options) {
 }
 function hookFetch(client) {
   if (typeof window.fetch !== "function") return;
-  const origFetch = window.fetch.bind(window);
-  window.fetch = (input, init) => __async(null, null, function* () {
+  const original = window.fetch;
+  const origFetch = original.bind(window);
+  const wrappedFetch = (input, init) => __async(null, null, function* () {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (url.includes("/api/logs/ingest")) {
       return origFetch(input, init);
@@ -851,6 +895,10 @@ function hookFetch(client) {
       );
       throw err;
     }
+  });
+  window.fetch = wrappedFetch;
+  client.cleanups.push(() => {
+    if (window.fetch === wrappedFetch) window.fetch = original;
   });
 }
 function hookXhr(client) {
@@ -914,6 +962,13 @@ function hookXhr(client) {
     }
     return origSend.call(this, body);
   };
+  const xhr = XMLHttpRequest.prototype;
+  const { open, send, setRequestHeader } = xhr;
+  client.cleanups.push(() => {
+    if (xhr.open === open) xhr.open = origOpen;
+    if (xhr.send === send) xhr.send = origSend;
+    if (xhr.setRequestHeader === setRequestHeader) xhr.setRequestHeader = origSetHeader;
+  });
 }
 function createVueLogBridgePlugin(client) {
   return {

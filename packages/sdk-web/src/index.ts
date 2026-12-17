@@ -49,8 +49,18 @@ function parseMaybeJson(text: string): unknown {
   return fullText;
 }
 
+// A diagnostic session may be stopped and started again without reloading the page.
+class WebClient extends LogBridgeClient {
+  readonly cleanups: Array<() => void> = [];
+
+  override destroy() {
+    for (const cleanup of this.cleanups.splice(0)) cleanup();
+    super.destroy();
+  }
+}
+
 export function initWebLogBridge(options: WebLogBridgeOptions): LogBridgeClient {
-  const client = new LogBridgeClient({
+  const client = new WebClient({
     ...options,
     platform: 'webview',
     deviceName: options.deviceName || detectWebDeviceName(),
@@ -63,11 +73,34 @@ export function initWebLogBridge(options: WebLogBridgeOptions): LogBridgeClient 
 
   // 1. Hook global runtime errors
   if (options.hookErrors !== false) {
-    window.addEventListener('error', (event) => {
-      client.logError(event.error || new Error(event.message), 'Window Error');
-    });
-    window.addEventListener('unhandledrejection', (event) => {
+    // Resource errors do not bubble. Observe them before the target's handler.
+    const onError = (event: ErrorEvent) => {
+      const target = event.target;
+      if (target instanceof HTMLScriptElement || target instanceof HTMLLinkElement || target instanceof HTMLImageElement) {
+        const source = target instanceof HTMLLinkElement ? target.href :
+          target instanceof HTMLImageElement ? target.currentSrc || target.src : target.src;
+        if (!source) return;
+        // Avoid sending signed query strings or inline resource contents.
+        const url = source.replace(/^(data|blob):.*/is, '$1:[omitted]').split(/[?#]/)[0];
+        client.log('error', `资源加载失败 [${target.tagName}] ${url}`, {
+          category: 'error',
+          payload: { tag: target.tagName, url, page: location.pathname }
+        });
+        return;
+      }
+      if (!(event instanceof ErrorEvent)) return;
+      const file = event.filename?.split(/[?#]/)[0];
+      const position = file ? ` (${file}:${event.lineno}:${event.colno})` : '';
+      client.logError(event.error ?? event.message, `Window Error${position}`);
+    };
+    const onRejection = (event: PromiseRejectionEvent) => {
       client.logError(event.reason, 'Unhandled Promise Rejection');
+    };
+    window.addEventListener('error', onError, true);
+    window.addEventListener('unhandledrejection', onRejection);
+    client.cleanups.push(() => {
+      window.removeEventListener('error', onError, true);
+      window.removeEventListener('unhandledrejection', onRejection);
     });
   }
 
@@ -173,11 +206,12 @@ export function initWebLogBridge(options: WebLogBridgeOptions): LogBridgeClient 
   return client;
 }
 
-function hookFetch(client: LogBridgeClient): void {
+function hookFetch(client: WebClient): void {
   if (typeof window.fetch !== 'function') return;
-  const origFetch = window.fetch.bind(window);
+  const original = window.fetch;
+  const origFetch = original.bind(window);
 
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const wrappedFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     // Skip logging internal LogBridge ingest/hub requests
     if (url.includes('/api/logs/ingest')) {
@@ -248,9 +282,13 @@ function hookFetch(client: LogBridgeClient): void {
       throw err;
     }
   };
+  window.fetch = wrappedFetch;
+  client.cleanups.push(() => {
+    if (window.fetch === wrappedFetch) window.fetch = original;
+  });
 }
 
-function hookXhr(client: LogBridgeClient): void {
+function hookXhr(client: WebClient): void {
   if (typeof XMLHttpRequest === 'undefined') return;
   const origOpen = XMLHttpRequest.prototype.open;
   const origSend = XMLHttpRequest.prototype.send;
@@ -328,6 +366,13 @@ function hookXhr(client: LogBridgeClient): void {
     }
     return origSend.call(this, body);
   };
+  const xhr = XMLHttpRequest.prototype;
+  const { open, send, setRequestHeader } = xhr;
+  client.cleanups.push(() => {
+    if (xhr.open === open) xhr.open = origOpen;
+    if (xhr.send === send) xhr.send = origSend;
+    if (xhr.setRequestHeader === setRequestHeader) xhr.setRequestHeader = origSetHeader;
+  });
 }
 
 /**

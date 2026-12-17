@@ -33,6 +33,30 @@ pnpm dev
 | 为什么请求失败 | 点击 **4. 模拟 401 鉴权报错** | 在同一条链路上对照客户端响应和服务端鉴权日志 |
 | 电脑能否调用 App | 在控制台选择示例设备和 `app.showToast`，传入 `{"message":"你好，LogBridge"}` | 示例应用弹出提示，控制台显示返回值和耗时 |
 
+### 打包版 Demo 的远程诊断
+
+`pnpm dev` 下，Demo 自动连接当前主机的 9527 端口。运行 `pnpm --filter @logbridge/demo-app... build` 后，可把 `examples/demo-app/dist/` 中的文件部署到静态站点。打包版每次打开页面都默认关闭诊断，不保存 Hub 地址。
+
+1. 点击右上角「远程诊断」，输入手机能访问的可信 Hub 地址，例如 `192.168.1.10:9527` 或 `ws://192.168.1.10:9527/ws`。只填主机时默认端口为 9527。
+2. 点击「连接 LogBridge」。收到与本机客户端 ID 一致的 `hub:welcome` 后，页面才提示「LogBridge 已接入」。10 秒内未确认可检查地址和网络后重试。
+3. 点击接入状态，选择「断开连接」结束本次诊断。打包版断线后需要重新手动连接。
+
+HTTPS 页面需要可用的 `wss://` 地址，例如 `wss://hub.example.com/ws`。内置 Hub 默认只提供 HTTP 和 WS。使用反向代理时，将 WebSocket 路径 `/ws` 和示例接口 `/demo-backend/` 转发到同一 Hub。握手仅确认协议连接，不验证服务端身份。诊断期间会发送日志和示例请求详情，请仅在受控环境使用。打包版仅开放 `app.showToast`、`bridge.callNative` 和 `router.getPages` 三个示例方法。
+
+### 验证前端异常
+
+在控制台选择日志级别 `ERROR`，逐个点击示例应用「前端异常模拟」中的按钮。点击日志查看详情，运行时错误可从堆栈中第一个业务函数开始排查。
+
+| 场景 | 日志线索 |
+| --- | --- |
+| CDN 失败 | 本地故意请求缺失的 `checkout-widget.min.js`。查看 `资源加载失败 [SCRIPT]` 和资源地址，点击「收起白屏」关闭预览。 |
+| 依赖缺少方法 | `pricePlugin.formatDiscount is not a function`，检查依赖版本和实际导出。 |
+| 漏导入自定义方法 / 变量未声明 | `formatOrderNumber` 或 `currentCustomer` 后跟 `is not defined`，检查导入、拼写和作用域。 |
+| 空值读取长度 | `renderItemCount` 报错，消息区分 `null` 和 `undefined`，检查 `getOrderItems` 的返回值。 |
+| 全局脚本异常 / Promise 未处理 | 分别查找 `Window Error` 和 `Unhandled Promise Rejection`。 |
+
+排查启动白屏时，应先初始化 Web SDK，再加载关键脚本。SDK 无法回溯初始化前的错误。资源错误事件能标出失败的 URL，具体 HTTP 状态或网络原因需结合浏览器网络面板确认。堆栈行列号对应浏览器执行的代码，映射回原始源码需使用匹配的 source map。
+
 > [!TIP]
 > 设备列表为空时，先打开 [Hub 健康检查](http://127.0.0.1:9527/api/health)，再确认示例应用仍在运行。控制台连上 Hub 和手机连上 Hub 是两条独立的连接。
 

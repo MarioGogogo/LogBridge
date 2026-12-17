@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import type { ClientDeviceInfo, RpcHistoryRecord, RpcMethodDescriptor } from '@logbridge/protocol';
+import PlatformIcon from './PlatformIcon.vue';
+import { platformInfo } from '../platform';
 
 const props = defineProps<{
   devices: ClientDeviceInfo[];
@@ -155,14 +157,21 @@ defineExpose({
     <div class="p-4 flex-1 flex flex-col gap-3.5 overflow-y-auto">
       <!-- 1. 选择设备 -->
       <div>
-        <label class="block text-[#374151] font-medium mb-1.5 text-[12px]">1. 选择目标 App 设备</label>
+        <div class="flex items-center justify-between mb-1.5 text-[12px]">
+          <label for="rpc-device" class="text-[#374151] font-medium">1. 选择目标 App 设备</label>
+          <span v-if="activeDevice" class="flex items-center gap-1.5 font-medium" :class="platformInfo(activeDevice.platform).color">
+            <PlatformIcon :platform="activeDevice.platform" class="size-5" />
+            {{ platformInfo(activeDevice.platform).label }}
+          </span>
+        </div>
         <select
+          id="rpc-device"
           v-model="selectedClientId"
           class="w-full h-[32px] px-2.5 rounded border border-[#d9d9d9] bg-white text-[#111827] focus:border-[#1677ff] focus:outline-none"
         >
           <option v-if="appDevices.length === 0" value="">等待 App SDK 接入...</option>
           <option v-for="dev in appDevices" :key="dev.clientId" :value="dev.clientId">
-            {{ dev.online ? '● ' : '○ ' }}{{ dev.deviceName }} ({{ dev.platform.toUpperCase() }})
+            {{ dev.online ? '● ' : '○ ' }}{{ dev.deviceName }} ({{ platformInfo(dev.platform).label }})
           </option>
         </select>
       </div>

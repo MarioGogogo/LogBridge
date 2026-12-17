@@ -1,13 +1,65 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
-import { logbridge } from './main';
+import { computed, onMounted, ref } from 'vue';
+import type { LogBridgeClient } from '@logbridge/sdk-web';
+import { useDiagnostics } from './diagnostics';
+import { errorCases } from './errorCases';
 
-const hubHttp = `http://${window.location.hostname || '127.0.0.1'}:9527`;
-
-const token = ref(localStorage.getItem('demo_token') || 'jwt_init_2026');
+const token = ref((import.meta.env.DEV && localStorage.getItem('demo_token')) || 'jwt_init_2026');
 const currentRoute = ref('/pages/order/confirm');
 const toastMsg = ref('');
-const lastActionLog = ref('等待操作或接收后台 RPC 指令...');
+const lastActionLog = ref('等待操作…');
+const { dialog, address, error, state, client, hubHttp, connect, stop } = useDiagnostics(registerMethods, (message) => {
+  lastActionLog.value = message;
+  showToast(message);
+});
+const connected = computed(() => state.value === 'connected');
+const addressInput = ref<HTMLInputElement>();
+const secure = location.protocol === 'https:';
+const checkoutState = ref<'idle' | 'loading' | 'failed'>('idle');
+
+function clearAddress() {
+  address.value = '';
+  error.value = '';
+  addressInput.value?.focus();
+}
+
+function closeDiagnosis() {
+  if (!connected.value) stop();
+  error.value = '';
+  dialog.value?.close();
+}
+
+function disconnect() {
+  stop();
+  dialog.value?.close();
+  lastActionLog.value = '远程诊断已结束';
+  showToast(lastActionLog.value);
+}
+
+function loadCheckout() {
+  checkoutState.value = 'loading';
+  lastActionLog.value = '正在加载结算页组件…';
+  // 用本地不存在的模块模拟 CDN 故障，不向第三方发请求。
+  const script = document.createElement('script');
+  script.type = 'module';
+  script.src = '/mock-cdn/checkout-widget.min.js';
+  script.onerror = () => {
+    checkoutState.value = 'failed';
+    lastActionLog.value = '结算页白屏，checkout-widget.min.js 加载失败';
+    script.remove();
+  };
+  script.onload = () => {
+    checkoutState.value = 'idle';
+    lastActionLog.value = '模块加载成功，未复现故障';
+    script.remove();
+  };
+  document.head.append(script);
+}
+
+function triggerError(scenario: typeof errorCases[number]) {
+  lastActionLog.value = scenario.detail;
+  scenario.run();
+}
 
 function showToast(msg: string) {
   toastMsg.value = msg;
@@ -31,29 +83,35 @@ const rawNativeBridge = {
   }
 };
 
-const nativeBridge = logbridge.traceObject(rawNativeBridge, 'NativeBridge');
+const nativeBridge = computed(() => client.value?.traceObject(rawNativeBridge, 'NativeBridge') ?? rawNativeBridge);
 
 onMounted(() => {
-  localStorage.setItem('demo_token', token.value);
-  localStorage.setItem('app_env', 'local-dev');
+  if (import.meta.env.DEV) {
+    localStorage.setItem('demo_token', token.value);
+    localStorage.setItem('app_env', 'local-dev');
+  }
+});
 
+function registerMethods(logbridge: LogBridgeClient) {
   // 注册业务侧可被 PC 后台远程调用的 RPC 方法
-  logbridge.registerMethod({
-    name: 'user.resetToken',
-    group: '业务方法',
-    description: '远程更新移动端 Token 并刷新登录态',
-    sampleParams: { token: 'dev_jwt_9981', notify: true },
-    handler: (params?: { token?: string; notify?: boolean }) => {
-      const nextToken = params?.token || `jwt_${Math.random().toString(36).slice(2, 8)}`;
-      token.value = nextToken;
-      localStorage.setItem('demo_token', nextToken);
-      lastActionLog.value = `收到后台 RPC：Token 已更新为 ${nextToken}`;
-      if (params?.notify !== false) {
-        showToast(`后台已重置 Token: ${nextToken}`);
+  if (import.meta.env.DEV) {
+    logbridge.registerMethod({
+      name: 'user.resetToken',
+      group: '业务方法',
+      description: '远程更新移动端 Token 并刷新登录态',
+      sampleParams: { token: 'dev_jwt_9981', notify: true },
+      handler: (params?: { token?: string; notify?: boolean }) => {
+        const nextToken = params?.token || `jwt_${Math.random().toString(36).slice(2, 8)}`;
+        token.value = nextToken;
+        localStorage.setItem('demo_token', nextToken);
+        lastActionLog.value = `收到后台 RPC：Token 已更新为 ${nextToken}`;
+        if (params?.notify !== false) {
+          showToast(`后台已重置 Token: ${nextToken}`);
+        }
+        return { success: true, token: nextToken, updatedAt: new Date().toISOString() };
       }
-      return { success: true, token: nextToken, updatedAt: new Date().toISOString() };
-    }
-  });
+    });
+  }
 
   logbridge.registerMethod({
     name: 'app.showToast',
@@ -77,9 +135,9 @@ onMounted(() => {
       const target = params?.method || 'getDeviceInfo';
       lastActionLog.value = `收到后台 RPC：调用 NativeBridge.${target}()`;
       if (target === 'getLocation') {
-        return await nativeBridge.getLocation({ highAccuracy: params?.highAccuracy });
+        return await nativeBridge.value.getLocation({ highAccuracy: params?.highAccuracy });
       }
-      return await nativeBridge.getDeviceInfo();
+      return await nativeBridge.value.getDeviceInfo();
     }
   });
 
@@ -95,28 +153,29 @@ onMounted(() => {
   });
 
   console.info('WebView Demo 初始化完成', { userId: 1024, route: currentRoute.value });
-});
+}
 
 function emitConsoleLogs() {
   console.log('用户浏览商品详情', { skuId: 'SKU-8891', price: 199 });
   console.warn('商品库存低于预警阈值', { skuId: 'SKU-8891', remain: 3 });
-  lastActionLog.value = '已发送 Console INFO / WARN 日志';
+  lastActionLog.value = connected.value ? '已发送 Console INFO / WARN 日志' : '仅输出到本地控制台';
 }
 
 function emitErrorLog() {
   console.error(new TypeError("Cannot read properties of undefined (reading 'token')"));
-  lastActionLog.value = '已发送 Console ERROR 异常日志';
+  lastActionLog.value = connected.value ? '已发送 Console ERROR 异常日志' : '仅输出到本地控制台';
 }
 
 async function callNativeBridge() {
-  const info = await nativeBridge.getDeviceInfo();
-  const loc = await nativeBridge.getLocation({ highAccuracy: true });
+  const info = await nativeBridge.value.getDeviceInfo();
+  const loc = await nativeBridge.value.getLocation({ highAccuracy: true });
   lastActionLog.value = `JSBridge 调用成功: ${info.model} / ${loc.city}`;
   showToast(`原生定位：${loc.city}`);
 }
 
 async function requestCreateOrder() {
-  const res = await fetch(`${hubHttp}/demo-backend/orders/create`, {
+  if (!hubHttp.value) return dialog.value?.showModal();
+  const res = await fetch(`${hubHttp.value}/demo-backend/orders/create`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -130,7 +189,8 @@ async function requestCreateOrder() {
 }
 
 async function requestAuthError() {
-  const res = await fetch(`${hubHttp}/demo-backend/auth/error`, {
+  if (!hubHttp.value) return dialog.value?.showModal();
+  const res = await fetch(`${hubHttp.value}/demo-backend/auth/error`, {
     headers: { Authorization: `Bearer ${token.value}` }
   });
   const data = await res.json();
@@ -140,8 +200,8 @@ async function requestAuthError() {
 </script>
 
 <template>
-  <div class="min-h-screen flex items-center justify-center p-6 bg-[#f0f2f5]">
-    <div class="w-[390px] bg-white rounded-2xl border border-[#e5e7eb] shadow-lg overflow-hidden relative">
+  <div class="min-h-screen flex items-center justify-center p-2 sm:p-6 bg-[#f0f2f5]">
+    <div class="w-full max-w-[390px] bg-white rounded-2xl border border-[#e5e7eb] shadow-lg overflow-hidden relative">
       <!-- 模拟 Toast -->
       <div
         v-if="toastMsg"
@@ -154,12 +214,85 @@ async function requestAuthError() {
       <div class="bg-[#1677ff] text-white px-4 py-3.5">
         <div class="flex items-center justify-between">
           <div class="font-semibold text-[15px]">Vue WebView 模拟客户端</div>
-          <span class="text-[11px] px-2 py-0.5 rounded-full bg-white/20">LogBridge 已接入</span>
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            :aria-label="connected ? '远程诊断，LogBridge 已接入' : state === 'connecting' ? '远程诊断，正在连接' : '远程诊断'"
+            class="flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-full bg-white/15 border border-white/30 hover:bg-white/25 cursor-pointer"
+            @click="dialog?.showModal()"
+          >
+            <span class="size-2 rounded-full" :class="connected ? 'bg-emerald-300' : state === 'connecting' ? 'bg-amber-300 animate-pulse' : 'bg-white/70'"></span>
+            {{ connected ? 'LogBridge 已接入' : state === 'connecting' ? '连接中…' : '远程诊断' }}
+            <span aria-hidden="true">›</span>
+          </button>
         </div>
         <div class="text-[11.5px] text-white/80 mt-1">
           用于验证实时日志、前后端 TraceId 联动与远程 RPC 调用
         </div>
       </div>
+
+      <dialog
+        ref="dialog"
+        aria-labelledby="diagnosis-title"
+        class="m-auto w-[350px] max-w-[92vw] rounded-2xl p-5 shadow-xl backdrop:bg-slate-950/40 text-slate-800"
+        @cancel.prevent="closeDiagnosis"
+      >
+        <form class="space-y-4 text-sm" @submit.prevent="connect()">
+          <div>
+            <h2 id="diagnosis-title" class="text-lg font-semibold">远程诊断</h2>
+            <p class="mt-1 text-xs leading-5 text-slate-500">
+              {{ connected ? 'LogBridge 已接入。结束诊断后将停止上报日志和接收远程调用。' : '仅连接可信的 LogBridge。接入后将上报日志和请求详情，并允许对方调用 Demo 方法。' }}
+            </p>
+          </div>
+          <div>
+            <label for="hub-address" class="block mb-1.5 font-medium">Hub 地址</label>
+            <div class="relative">
+              <input
+                id="hub-address"
+                ref="addressInput"
+                v-model="address"
+                :readonly="state !== 'idle'"
+                :placeholder="secure ? 'wss://hub.example.com/ws' : '192.168.1.10:9527'"
+                class="w-full pl-3 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 text-base"
+                :class="address && state === 'idle' ? 'pr-11' : 'pr-3'"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                autofocus
+                @input="error = ''"
+              />
+              <button
+                v-if="address && state === 'idle'"
+                type="button"
+                aria-label="清空地址"
+                title="清空地址"
+                class="absolute inset-y-0 right-0 w-11 grid place-items-center rounded-lg text-slate-400 hover:text-slate-600 focus-visible:outline-blue-500 cursor-pointer"
+                @mousedown.prevent
+                @click="clearAddress"
+              >
+                <svg viewBox="0 0 20 20" class="size-5" aria-hidden="true">
+                  <circle cx="10" cy="10" r="9" fill="currentColor" />
+                  <path d="m7 7 6 6m0-6-6 6" stroke="white" stroke-width="1.7" stroke-linecap="round" />
+                </svg>
+              </button>
+            </div>
+            <p v-if="error" role="alert" class="mt-2 text-xs text-red-600">{{ error }}</p>
+            <p v-else-if="state === 'connecting'" role="status" class="mt-2 text-xs text-blue-600">正在等待 Hub 确认…</p>
+            <p v-else-if="!connected" class="mt-2 text-xs text-slate-500">
+              {{ secure ? '当前页面使用 HTTPS，请填写 WSS 地址。' : '可粘贴监控台的 WS 接入地址，或输入 IP 和端口。' }}
+            </p>
+          </div>
+          <div class="flex gap-3">
+            <button type="button" class="flex-1 rounded-lg border border-slate-200 py-2.5 cursor-pointer" @click="closeDiagnosis">
+              {{ connected ? '返回' : '取消' }}
+            </button>
+            <button v-if="connected" type="button" class="flex-1 rounded-lg bg-red-50 text-red-600 py-2.5 cursor-pointer" @click="disconnect">断开连接</button>
+            <button v-else type="submit" :disabled="state === 'connecting'" class="flex-1 rounded-lg bg-blue-600 text-white py-2.5 cursor-pointer disabled:opacity-60">
+              {{ state === 'connecting' ? '连接中…' : '连接 LogBridge' }}
+            </button>
+          </div>
+        </form>
+      </dialog>
 
       <!-- 状态卡片 -->
       <div class="p-4 space-y-3 text-[13px]">
@@ -172,7 +305,7 @@ async function requestAuthError() {
             <span class="text-[#6b7280]">当前 Token：</span>
             <span class="font-mono text-[#1677ff] font-medium">{{ token }}</span>
           </div>
-          <div class="pt-1.5 border-t border-[#e5e7eb] text-[#4b5563]">
+          <div aria-live="polite" class="pt-1.5 border-t border-[#e5e7eb] text-[#4b5563] break-all">
             最近动态：{{ lastActionLog }}
           </div>
         </div>
@@ -214,10 +347,34 @@ async function requestAuthError() {
           </button>
         </div>
 
+        <section class="border-t border-[#eee] pt-3">
+          <h2 class="font-semibold">前端异常模拟</h2>
+          <p class="text-xs text-gray-500 mt-1 mb-2">在控制台筛选 ERROR，点击日志查看资源地址或堆栈。</p>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <button
+              class="rounded-lg border border-red-200 bg-red-50 text-red-700 py-2.5 hover:bg-red-100 cursor-pointer"
+              :disabled="checkoutState === 'loading'"
+              @click="loadCheckout"
+            >CDN 失败 · 结算页白屏</button>
+            <button
+              v-for="scenario in errorCases"
+              :key="scenario.label"
+              class="rounded-lg border border-gray-200 py-2.5 hover:border-red-300 hover:text-red-700 cursor-pointer"
+              @click="triggerError(scenario)"
+            >{{ scenario.label }}</button>
+          </div>
+          <div v-if="checkoutState !== 'idle'" class="mt-2 border border-gray-200 rounded-lg overflow-hidden">
+            <div class="bg-gray-50 px-3 py-2 flex justify-between text-xs">
+              <span>结算页 · {{ checkoutState === 'loading' ? '加载中' : '组件加载失败' }}</span>
+              <button v-if="checkoutState === 'failed'" class="text-blue-600 cursor-pointer" @click="checkoutState = 'idle'">收起白屏</button>
+            </div>
+            <div class="h-24 bg-white"></div>
+          </div>
+        </section>
+
         <div class="pt-2 text-[11.5px] text-[#6b7280] leading-relaxed bg-[#fafafa] p-3 rounded-lg border border-[#f0f0f0]">
-          提示：打开 PC 监控后台（默认 <span class="font-mono text-[#1677ff]">http://localhost:9527</span> 或
-          <span class="font-mono text-[#1677ff]">http://localhost:5173</span>），在右侧「App 远程方法调用」中尝试调用
-          <span class="font-mono">user.resetToken</span> 或 <span class="font-mono">app.showToast</span>，观察本页面实时变化！
+          <template v-if="connected">在监控台「App 远程方法调用」中尝试调用 <span class="font-mono">app.showToast</span>。点击右上角接入状态可结束诊断。</template>
+          <template v-else>点击右上角「远程诊断」连接监控台。未接入时，日志只在本地显示。</template>
         </div>
       </div>
     </div>

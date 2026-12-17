@@ -2,6 +2,8 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import type { LogEntry, NetworkPayload } from '@logbridge/protocol';
 import JsonViewer from './JsonViewer.vue';
+import PlatformIcon from './PlatformIcon.vue';
+import { platformInfo } from '../platform';
 
 const props = defineProps<{
   entry: LogEntry | null;
@@ -226,14 +228,21 @@ function levelBadgeClass(level: string): string {
           <!-- 基本元数据表格 (Ant Design Descriptions 风格) -->
           <div class="border border-[#e5e7eb] rounded-md overflow-hidden text-[12px]">
             <div class="grid grid-cols-2 border-b border-[#f0f0f0]">
-              <div class="flex border-r border-[#f0f0f0]">
+              <div class="flex min-w-0 border-r border-[#f0f0f0]">
                 <div class="w-[84px] shrink-0 px-3 py-2 bg-[#fafafa] text-[#6b7280]">设备 / 服务</div>
-                <div class="px-3 py-2 text-[#111827] font-medium truncate">{{ entry.deviceName }}</div>
+                <div class="px-3 py-2 text-[#111827] font-medium break-all">{{ entry.deviceName }}</div>
               </div>
               <div class="flex">
                 <div class="w-[84px] shrink-0 px-3 py-2 bg-[#fafafa] text-[#6b7280]">端类型</div>
-                <div class="px-3 py-2 text-[#111827] uppercase">{{ entry.platform }}</div>
+                <div class="px-3 py-1.5 flex items-center gap-2 font-semibold" :class="platformInfo(entry.platform).color">
+                  <PlatformIcon :platform="entry.platform" class="size-6" />
+                  {{ platformInfo(entry.platform).label }}
+                </div>
               </div>
+            </div>
+            <div class="flex border-b border-[#f0f0f0]">
+              <div class="w-[84px] shrink-0 px-3 py-2 bg-[#fafafa] text-[#6b7280]">客户端 ID</div>
+              <div class="px-3 py-2 mono text-slate-700 break-all select-text">{{ entry.clientId }}</div>
             </div>
             <div class="grid grid-cols-2 border-b border-[#f0f0f0]">
               <div class="flex border-r border-[#f0f0f0]">

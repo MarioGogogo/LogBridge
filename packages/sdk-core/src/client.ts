@@ -48,7 +48,9 @@ export interface LogBridgeClientOptions {
   flushIntervalMs?: number;
   /** Custom transport factory (required for UniApp, optional on Web/RN) */
   socketFactory?: SocketFactory;
-  /** Socket opened, waiting to reconnect, or permanently stopped. */
+  /** Wait for a matching hub:welcome before sending logs, accepting RPC or reporting connected. */
+  waitForWelcome?: boolean;
+  /** Transport ready, waiting to reconnect, or permanently stopped. */
   onConnectionChange?: (state: 'connected' | 'connecting' | 'stopped') => void;
 }
 
@@ -145,8 +147,6 @@ export class LogBridgeClient {
 
     sock.onOpen(() => {
       if (this.socket !== sock || this.isDestroyed) return;
-      this.isConnected = true;
-      this.reconnectAttempts = 0;
       this.sendMessage({
         type: 'client:hello',
         payload: {
@@ -161,9 +161,7 @@ export class LogBridgeClient {
           methods: this.getMethodDescriptors()
         }
       });
-      this.startHeartbeat();
-      this.flush();
-      this.notifyConnectionChange('connected');
+      if (!this.options.waitForWelcome) this.markConnected();
     });
 
     sock.onMessage((raw) => {
@@ -435,9 +433,24 @@ export class LogBridgeClient {
       this.destroy();
       return;
     }
+    if (!this.isConnected) {
+      if (msg.type === 'hub:welcome' && msg.payload?.clientId === this.clientId) {
+        this.markConnected();
+        this.syncMethodsToHub();
+      }
+      return;
+    }
     if (msg.type === 'rpc:request') {
       await this.executeRpc(msg.payload);
     }
+  }
+
+  private markConnected(): void {
+    this.isConnected = true;
+    this.reconnectAttempts = 0;
+    this.startHeartbeat();
+    this.flush();
+    this.notifyConnectionChange('connected');
   }
 
   private async executeRpc(req: RpcRequestPayload): Promise<void> {
@@ -504,7 +517,7 @@ export class LogBridgeClient {
   }
 
   private sendMessage(msg: ClientToHubMessage): void {
-    if (!this.socket || !this.isConnected) return;
+    if (!this.socket || (!this.isConnected && msg.type !== 'client:hello')) return;
     try {
       this.socket.send(JSON.stringify(msg));
     } catch {

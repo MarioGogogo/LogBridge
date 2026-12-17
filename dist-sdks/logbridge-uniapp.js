@@ -264,8 +264,6 @@ var LogBridgeClient = class {
     sock.onOpen(() => {
       if (this.socket !== sock || this.isDestroyed)
         return;
-      this.isConnected = true;
-      this.reconnectAttempts = 0;
       this.sendMessage({
         type: "client:hello",
         payload: {
@@ -280,9 +278,8 @@ var LogBridgeClient = class {
           methods: this.getMethodDescriptors()
         }
       });
-      this.startHeartbeat();
-      this.flush();
-      this.notifyConnectionChange("connected");
+      if (!this.options.waitForWelcome)
+        this.markConnected();
     });
     sock.onMessage((raw) => {
       if (this.socket !== sock || this.isDestroyed)
@@ -528,14 +525,29 @@ var LogBridgeClient = class {
   }
   handleHubMessage(msg) {
     return __async(this, null, function* () {
+      var _a;
       if (msg.type === "hub:replaced") {
         this.destroy();
+        return;
+      }
+      if (!this.isConnected) {
+        if (msg.type === "hub:welcome" && ((_a = msg.payload) == null ? void 0 : _a.clientId) === this.clientId) {
+          this.markConnected();
+          this.syncMethodsToHub();
+        }
         return;
       }
       if (msg.type === "rpc:request") {
         yield this.executeRpc(msg.payload);
       }
     });
+  }
+  markConnected() {
+    this.isConnected = true;
+    this.reconnectAttempts = 0;
+    this.startHeartbeat();
+    this.flush();
+    this.notifyConnectionChange("connected");
   }
   executeRpc(req) {
     return __async(this, null, function* () {
@@ -601,7 +613,7 @@ var LogBridgeClient = class {
     });
   }
   sendMessage(msg) {
-    if (!this.socket || !this.isConnected)
+    if (!this.socket || !this.isConnected && msg.type !== "client:hello")
       return;
     try {
       this.socket.send(JSON.stringify(msg));

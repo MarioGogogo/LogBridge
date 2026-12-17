@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { ClientDeviceInfo, LogEntry } from '@logbridge/protocol';
+import type { ClientDeviceInfo, LogEntry, PlatformType } from '@logbridge/protocol';
+import PlatformIcon from './components/PlatformIcon.vue';
+import { platformInfo, sourcePlatforms } from './platform';
 import { useLogBridgeHub } from './composables/useLogBridgeHub';
 import RpcPanel from './components/RpcPanel.vue';
 import LogDetailCard from './components/LogDetailCard.vue';
@@ -23,7 +25,12 @@ const {
 } = useLogBridgeHub();
 
 const activeMenu = ref<NavTab>('logs');
-const filterClientId = ref('');
+type LogSource = { platform: PlatformType } | { clientId: string };
+const filterTarget = ref<LogSource | null>(null);
+const filterClientId = computed(() => filterTarget.value && 'clientId' in filterTarget.value ? filterTarget.value.clientId : '');
+const filterPlatform = computed(() => filterTarget.value && 'platform' in filterTarget.value ? filterTarget.value.platform : '');
+const targetPlatform = computed(() => filterPlatform.value ||
+  devices.value.find((dev) => dev.clientId === filterClientId.value)?.platform);
 const filterLevel = ref('');
 const filterKeyword = ref('');
 const activeTraceId = ref('');
@@ -31,6 +38,7 @@ const selectedEntry = ref<LogEntry | null>(null);
 const pageSize = ref(20);
 const currentPage = ref(1);
 const rpcHighlight = ref(false);
+const rpcOpen = ref(false);
 const copiedWs = ref(false);
 const rpcPanelRef = ref<InstanceType<typeof RpcPanel> | null>(null);
 
@@ -48,10 +56,13 @@ const backendDevices = computed(() => devices.value.filter((d) => d.platform ===
 
 const platformBreakdown = computed(() => {
   const online = appDevices.value.filter((d) => d.online);
-  const wv = online.filter((d) => d.platform === 'webview').length;
-  const uni = online.filter((d) => d.platform === 'uniapp').length;
-  const rn = online.filter((d) => d.platform === 'rn').length;
-  return `WebView ${wv} · UniApp ${uni} · RN ${rn}`;
+  return sourcePlatforms
+    .filter((platform) => platform !== 'backend')
+    .map((platform) => ({
+      platform,
+      count: online.filter((d) => d.platform === platform).length
+    }))
+    .filter(({ platform, count }) => platform !== 'other' || count > 0);
 });
 
 const rpcSuccessRate = computed(() => {
@@ -74,6 +85,7 @@ const filteredLogs = computed(() => {
     if (activeMenu.value === 'backend' && item.category !== 'backend') return false;
     if (activeMenu.value === 'rpc' && item.category !== 'rpc') return false;
     if (activeTraceId.value && item.traceId !== activeTraceId.value) return false;
+    if (filterPlatform.value && item.platform !== filterPlatform.value) return false;
     if (filterClientId.value && item.clientId !== filterClientId.value) return false;
     if (filterLevel.value && item.level !== filterLevel.value) return false;
     if (kw) {
@@ -108,13 +120,13 @@ function selectNextLog() {
   }
 }
 
-watch([activeMenu, filterClientId, filterLevel, filterKeyword, activeTraceId, pageSize], () => {
+watch([activeMenu, filterTarget, filterLevel, filterKeyword, activeTraceId, pageSize], () => {
   currentPage.value = 1;
 });
 
 watch(devices, (list) => {
   if (filterClientId.value && !list.some((d) => d.clientId === filterClientId.value)) {
-    filterClientId.value = '';
+    filterTarget.value = null;
   }
 });
 
@@ -123,7 +135,7 @@ function switchMenu(tab: NavTab) {
 }
 
 function resetFilters() {
-  filterClientId.value = '';
+  filterTarget.value = null;
   filterLevel.value = '';
   filterKeyword.value = '';
   activeTraceId.value = '';
@@ -131,13 +143,17 @@ function resetFilters() {
 }
 
 function focusDevice(dev: ClientDeviceInfo) {
-  filterClientId.value = filterClientId.value === dev.clientId ? '' : dev.clientId;
+  filterTarget.value = filterClientId.value === dev.clientId ? null : { clientId: dev.clientId };
   if (dev.platform !== 'backend') {
     rpcPanelRef.value?.selectDevice(dev.clientId);
   }
 }
 
 function focusRpcPanel() {
+  if (window.matchMedia('(width < 96rem)').matches) {
+    rpcOpen.value = !rpcOpen.value;
+    return;
+  }
   rpcHighlight.value = true;
   setTimeout(() => {
     rpcHighlight.value = false;
@@ -150,6 +166,7 @@ function handleInvokeRpc(payload: { clientId: string; method: string; params: un
 
 function trackTrace(traceId: string) {
   activeMenu.value = 'logs';
+  filterTarget.value = null;
   activeTraceId.value = traceId;
 }
 
@@ -167,16 +184,6 @@ function formatTime(ts: number): string {
   const d = new Date(ts);
   const ms = String(d.getMilliseconds()).padStart(3, '0');
   return `${d.toTimeString().slice(0, 8)}.${ms}`;
-}
-
-function platformTag(platform: string) {
-  const map: Record<string, { label: string; cls: string }> = {
-    webview: { label: 'WebView', cls: 'bg-[#e6f4ff] text-[#1677ff]' },
-    uniapp: { label: 'UniApp', cls: 'bg-[#f6ffed] text-[#389e0d]' },
-    rn: { label: 'RN', cls: 'bg-[#f9f0ff] text-[#722ed1]' },
-    backend: { label: '后端', cls: 'bg-[#e6fffb] text-[#08979c]' }
-  };
-  return map[platform] || { label: platform, cls: 'bg-[#f5f5f5] text-[#595959]' };
 }
 
 function levelTag(entry: LogEntry) {
@@ -212,19 +219,15 @@ function categoryLabel(cat: string): string {
 </script>
 
 <template>
-  <div class="h-screen overflow-hidden flex bg-[#f0f2f5] text-[13px]">
+  <div class="h-screen overflow-hidden flex bg-[#f0f2f5] text-[13px]" @keydown.esc="rpcOpen = false">
     <!-- 左侧经典企业后台导航栏（亮色） -->
     <aside class="w-[224px] shrink-0 h-full bg-white border-r border-[#e5e7eb] flex flex-col justify-between">
       <div class="overflow-y-auto">
         <!-- Logo 区 -->
         <div class="h-[52px] px-4 flex items-center gap-2.5 border-b border-[#f0f0f0]">
-          <div
-            class="w-7 h-7 rounded bg-[#1677ff] flex items-center justify-center text-white font-bold text-xs shadow-sm"
-          >
-            LB
-          </div>
+          <img src="/icons/logbridge.png" alt="" class="size-9" />
           <div class="leading-tight">
-            <div class="text-[14px] font-semibold text-[#111827] tracking-tight">LogBridge 监控台</div>
+            <div class="text-[16px] font-bold text-[#132445] tracking-tight">LogBridge 监控台</div>
             <div class="text-[11px] text-[#6b7280]">跨端日志与远程调试</div>
           </div>
         </div>
@@ -279,36 +282,32 @@ function categoryLabel(cat: string): string {
             >
               等待 UniApp / RN / WebView 接入
             </div>
-            <div
+            <button
               v-for="dev in appDevices"
               :key="dev.clientId"
+              type="button"
+              :aria-pressed="filterClientId === dev.clientId"
+              :title="`${dev.deviceName} · ${dev.appName} · ${dev.clientId}`"
               @click="focusDevice(dev)"
-              class="cursor-pointer px-2.5 py-2 rounded border transition"
+              class="flex items-center gap-2.5 w-full text-left cursor-pointer px-2.5 py-2 rounded-lg border transition"
               :class="
                 filterClientId === dev.clientId
                   ? 'border-[#1677ff] bg-[#e6f4ff]/60'
                   : 'border-[#f0f0f0] bg-[#fafafa] hover:border-[#91caff]'
               "
             >
-              <div class="flex items-center justify-between gap-1">
-                <span class="font-medium text-[#111827] text-[12px] flex items-center gap-1.5 truncate">
-                  <span
-                    class="w-1.5 h-1.5 rounded-full shrink-0"
-                    :class="dev.online ? 'bg-[#52c41a]' : 'bg-[#bfbfbf]'"
-                  ></span>
-                  <span class="truncate">{{ dev.deviceName }}</span>
+              <PlatformIcon :platform="dev.platform" aria-hidden="true" class="size-7" />
+              <span class="min-w-0 flex-1">
+                <span class="flex items-center justify-between text-[11px]">
+                  <span class="font-semibold" :class="platformInfo(dev.platform).color">{{ platformInfo(dev.platform).label }}</span>
+                  <span :class="dev.online ? 'text-emerald-700' : 'text-gray-500'">{{ dev.online ? '在线' : '离线' }}</span>
                 </span>
-                <span
-                  class="text-[10px] px-1.5 py-0.5 rounded shrink-0"
-                  :class="platformTag(dev.platform).cls"
-                >
-                  {{ platformTag(dev.platform).label }}
+                <span class="block truncate font-medium text-[#111827] text-[12px]">{{ dev.deviceName }}</span>
+                <span class="block text-[11px] text-[#6b7280] truncate">
+                  {{ dev.appName }} · {{ dev.methods.length }} 个方法
                 </span>
-              </div>
-              <div class="text-[11px] text-[#6b7280] mt-0.5 pl-3 truncate">
-                {{ dev.appName }} · {{ dev.methods.length }} 个方法
-              </div>
-            </div>
+              </span>
+            </button>
           </div>
 
           <!-- 后端服务 -->
@@ -335,7 +334,7 @@ function categoryLabel(cat: string): string {
             >
               <div class="flex items-center justify-between gap-1">
                 <span class="font-medium text-[#111827] text-[12px] flex items-center gap-1.5 truncate">
-                  <span class="w-1.5 h-1.5 rounded-full bg-[#13c2c2] shrink-0"></span>
+                  <PlatformIcon :platform="dev.platform" class="size-5" />
                   <span class="truncate">{{ dev.deviceName }}</span>
                 </span>
                 <span class="text-[10px] px-1.5 py-0.5 rounded bg-[#e6fffb] text-[#08979c]">后端</span>
@@ -394,7 +393,7 @@ function categoryLabel(cat: string): string {
             @click="focusRpcPanel"
             class="px-3 py-1.5 rounded bg-[#1677ff] hover:bg-[#0958d9] text-white text-[12px] font-medium flex items-center gap-1.5 transition cursor-pointer shadow-sm"
           >
-            App 远程方法调用
+            <span v-if="rpcOpen" class="2xl:hidden">收起</span>App 远程方法调用
           </button>
 
           <div class="h-4 w-[1px] bg-[#e5e7eb]"></div>
@@ -441,7 +440,17 @@ function categoryLabel(cat: string): string {
                 <span class="text-[22px] font-semibold text-[#111827] tabular-nums">{{ stats.onlineApps }}</span>
                 <span class="text-[12px] text-[#6b7280]">台</span>
               </div>
-              <div class="mt-1 text-[11px] text-[#9ca3af]">{{ platformBreakdown }}</div>
+              <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-slate-700 tabular-nums">
+                <span
+                  v-for="{ platform, count } in platformBreakdown"
+                  :key="platform"
+                  :title="`${platformInfo(platform).label} 在线 ${count} 台`"
+                  class="inline-flex items-center gap-1"
+                >
+                  <PlatformIcon :platform="platform" class="size-[18px]" />
+                  {{ count }}
+                </span>
+              </div>
             </div>
 
             <div class="ant-card p-3.5">
@@ -492,23 +501,33 @@ function categoryLabel(cat: string): string {
 
           <!-- 2. 标准企业条件筛选表单栏 -->
           <div class="ant-card p-3.5 shrink-0">
-            <div class="flex flex-wrap items-center gap-3">
+            <div class="flex flex-wrap items-center gap-2.5">
               <div class="flex items-center gap-1.5">
-                <label class="text-[#374151] whitespace-nowrap">目标端：</label>
+                <label for="log-source" class="text-[#374151] whitespace-nowrap">日志来源</label>
+                <PlatformIcon v-if="targetPlatform" :platform="targetPlatform" class="size-5" />
                 <select
-                  v-model="filterClientId"
-                  class="h-[30px] px-2.5 rounded border border-[#d9d9d9] bg-white text-[#1f2937] focus:border-[#1677ff] focus:outline-none"
+                  id="log-source"
+                  v-model="filterTarget"
+                  class="w-[176px] h-[30px] px-2.5 rounded border border-[#d9d9d9] bg-white text-[#1f2937] focus:border-[#1677ff] focus:outline-none"
                 >
-                  <option value="">全部设备与后端</option>
-                  <option v-for="dev in devices" :key="dev.clientId" :value="dev.clientId">
-                    {{ dev.deviceName }} ({{ platformTag(dev.platform).label }})
-                  </option>
+                  <option :value="null">全部设备与后端</option>
+                  <optgroup label="按平台">
+                    <option v-for="platform in sourcePlatforms" :key="platform" :value="{ platform }">
+                      {{ platformInfo(platform).label }}
+                    </option>
+                  </optgroup>
+                  <optgroup v-if="devices.length" label="按设备或服务">
+                    <option v-for="dev in devices" :key="dev.clientId" :value="{ clientId: dev.clientId }">
+                      {{ dev.deviceName }} ({{ platformInfo(dev.platform).label }})
+                    </option>
+                  </optgroup>
                 </select>
               </div>
 
               <div class="flex items-center gap-1.5">
-                <label class="text-[#374151] whitespace-nowrap">日志级别：</label>
+                <label for="log-level" class="text-[#374151] whitespace-nowrap">日志级别</label>
                 <select
+                  id="log-level"
                   v-model="filterLevel"
                   class="h-[30px] px-2.5 rounded border border-[#d9d9d9] bg-white text-[#1f2937] focus:border-[#1677ff] focus:outline-none"
                 >
@@ -520,13 +539,13 @@ function categoryLabel(cat: string): string {
                 </select>
               </div>
 
-              <div class="flex items-center gap-1.5 flex-1 min-w-[200px]">
-                <label class="text-[#374151] whitespace-nowrap">关键词 / TraceId：</label>
+              <div class="flex items-center flex-1 min-w-[160px]">
                 <input
                   v-model="filterKeyword"
+                  aria-label="关键词或 TraceId"
                   type="text"
-                  placeholder="输入关键字、接口路径或 TraceId..."
-                  class="flex-1 h-[30px] px-2.5 rounded border border-[#d9d9d9] bg-white text-[#1f2937] focus:border-[#1677ff] focus:outline-none"
+                  placeholder="搜索关键词、路径或 TraceId"
+                  class="min-w-0 flex-1 h-[30px] px-2.5 rounded border border-[#d9d9d9] bg-white text-[#1f2937] focus:border-[#1677ff] focus:outline-none"
                 />
               </div>
 
@@ -577,22 +596,22 @@ function categoryLabel(cat: string): string {
             </div>
 
             <div class="overflow-auto flex-1 min-h-0">
-              <table class="w-full text-left border-collapse">
+              <table class="w-full min-w-[890px] table-fixed text-left border-collapse">
                 <thead class="sticky top-0 z-10">
                   <tr class="bg-[#fafafa] border-b border-[#f0f0f0] text-[#4b5563] font-medium text-[12px]">
-                    <th class="py-2.5 px-3.5 w-[104px]">时间</th>
-                    <th class="py-2.5 px-3 w-[132px]">设备 / 服务</th>
+                    <th class="py-2.5 px-3.5 w-[118px]">时间</th>
+                    <th class="py-2.5 px-3 w-[174px]">来源平台 / 设备</th>
                     <th class="py-2.5 px-3 w-[84px]">级别</th>
                     <th class="py-2.5 px-3 w-[86px]">来源分类</th>
                     <th class="py-2.5 px-3">日志内容 / 接口路径</th>
-                    <th class="py-2.5 px-3 w-[104px]">TraceId</th>
+                    <th class="py-2.5 px-3 w-[112px]">TraceId</th>
                     <th class="py-2.5 px-3.5 w-[108px] text-right">操作</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-[#f0f0f0] text-[12.5px]">
                   <tr v-if="pagedLogs.length === 0">
                     <td colspan="7" class="py-12 text-center text-[#9ca3af]">
-                      暂无日志数据 — 启动接入 SDK 的 App / Demo 页面或通过后端接口推送即可实时展示
+                      {{ logs.length ? '没有匹配的日志，请调整筛选条件' : '暂无日志数据，请接入 App、Demo 或后端服务' }}
                     </td>
                   </tr>
                   <tr
@@ -611,8 +630,16 @@ function categoryLabel(cat: string): string {
                     <td class="py-2.5 px-3.5 mono text-[#6b7280] text-[12px] whitespace-nowrap">
                       {{ formatTime(item.ts) }}
                     </td>
-                    <td class="py-2.5 px-3 text-[#111827] whitespace-nowrap font-medium">
-                      {{ item.deviceName }}
+                    <td class="py-1.5 px-3" :title="`${item.deviceName} · ${item.clientId}`">
+                      <div class="flex items-center gap-2 w-[150px]">
+                        <PlatformIcon :platform="item.platform" aria-hidden="true" class="size-6" />
+                        <div class="min-w-0 leading-[16px]">
+                          <div class="text-[11px] font-semibold" :class="platformInfo(item.platform).color">
+                            {{ platformInfo(item.platform).label }}
+                          </div>
+                          <div class="truncate font-medium text-slate-800">{{ item.deviceName }}</div>
+                        </div>
+                      </div>
                     </td>
                     <td class="py-2.5 px-3 whitespace-nowrap">
                       <span
@@ -636,7 +663,8 @@ function categoryLabel(cat: string): string {
                         v-if="item.traceId"
                         type="button"
                         @click="trackTrace(item.traceId)"
-                        class="text-[#1677ff] hover:underline cursor-pointer"
+                        :title="item.traceId"
+                        class="block max-w-full truncate text-[#1677ff] hover:underline cursor-pointer"
                       >
                         {{ item.traceId }}
                       </button>
@@ -700,8 +728,17 @@ function categoryLabel(cat: string): string {
         </div>
 
         <!-- 右侧：App 远程方法调用面板 -->
+        <button
+          v-if="rpcOpen"
+          type="button"
+          aria-label="关闭远程方法面板"
+          class="fixed inset-x-0 bottom-0 top-[52px] z-20 bg-slate-900/15 2xl:hidden"
+          @click="rpcOpen = false"
+        ></button>
         <RpcPanel
           ref="rpcPanelRef"
+          class="max-2xl:fixed max-2xl:right-3 max-2xl:top-[64px] max-2xl:bottom-3 max-2xl:z-30 max-2xl:shadow-xl"
+          :class="{ 'max-2xl:hidden': !rpcOpen }"
           :devices="devices"
           :rpc-history="rpcHistory"
           :latest-result="latestRpcResult"

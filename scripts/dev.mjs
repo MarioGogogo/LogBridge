@@ -6,12 +6,21 @@ import { fileURLToPath } from 'node:url';
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const children = [];
 
-function run(name, cmd, args) {
-  const proc = spawn(cmd, args, {
+function spawnPnpm(args, stdio) {
+  // Windows cannot spawn npm's pnpm.cmd shim directly.
+  const cli = process.env.npm_execpath;
+  if (cli && /[\\/]pnpm\.c?js$/i.test(cli)) {
+    return spawn(process.execPath, [cli, ...args], { cwd: rootDir, stdio });
+  }
+  return spawn('pnpm', args, {
     cwd: rootDir,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: process.env
+    stdio,
+    shell: process.platform === 'win32'
   });
+}
+
+function run(name, args) {
+  const proc = spawnPnpm(args, ['ignore', 'pipe', 'pipe']);
   children.push(proc);
 
   const prefix = `[${name}] `;
@@ -60,7 +69,7 @@ async function main() {
   // Ensure workspace packages are built so SDK & server resolve dist/
   if (!fs.existsSync(path.join(rootDir, 'packages/sdk-web/dist/index.js'))) {
     console.log('检测到首次运行，正在编译基础 SDK 包...');
-    const build = spawn('pnpm', ['-r', 'build'], { cwd: rootDir, stdio: 'inherit' });
+    const build = spawnPnpm(['-r', 'build'], 'inherit');
     const exitCode = await new Promise((resolve) => build.on('exit', resolve));
     if (exitCode !== 0) {
       console.error('编译失败，请先执行 pnpm install && pnpm build');
@@ -69,7 +78,7 @@ async function main() {
   }
 
   console.log('1/3 正在启动本地 Hub 服务 (端口 9527)...');
-  run('Hub:9527', 'pnpm', ['--filter', '@logbridge/server', 'dev']);
+  run('Hub:9527', ['--filter', '@logbridge/server', 'dev']);
 
   const ok = await waitForServer('http://127.0.0.1:9527/api/health');
   if (!ok) {
@@ -79,10 +88,10 @@ async function main() {
   }
 
   console.log('2/3 正在启动 PC 企业监控后台 (端口 5173)...');
-  run('Web:5173', 'pnpm', ['--filter', '@logbridge/web', 'dev']);
+  run('Web:5173', ['--filter', '@logbridge/web', 'dev']);
 
   console.log('3/3 正在启动移动端 WebView 模拟 Demo (端口 5174)...');
-  run('Demo:5174', 'pnpm', ['--filter', '@logbridge/demo-app', 'dev']);
+  run('Demo:5174', ['--filter', '@logbridge/demo-app', 'dev']);
 
   console.log('\n======================================================');
   console.log('  LogBridge 开发环境已全部启动！');
