@@ -1,135 +1,162 @@
-# LogBridge — 跨端本地开发日志监控与 App 远程方法调用系统
+<div align="center">
 
-面向 **UniApp / React Native / Vue 嵌套原生 WebView** 混合开发的本地联调神器：
-- **亮色中国企业级后台管理界面**（Ant Design Pro / Element Plus 风格）：左侧导航与设备列表 + 顶部 KPI 指标卡 + 多条件筛选表格 + 详情/cURL + 全链路 `TraceId` 追踪
-- **前后端日志统一监控**：支持 App 端 `Console / 网络请求 / JSBridge / 异常堆栈`，并支持通过 **HTTP 接口**或 **CLI 管道**零侵入接入本地后端服务日志
-- **App 端远程方法调用（RPC）**：在 App 中注册业务方法或使用内置调试方法，直接在 PC 控制台传参调用、实时查看返回值与耗时、支持历史一键重放
+# LogBridge
 
----
+**在电脑上追踪一次 App 请求，从手指点击到后端响应。**
 
-## 目录结构
+React Native · UniApp · Vue / WebView · Node.js 20+
 
-```text
-New_logs/
-├── packages/
-│   ├── protocol/      # 共享通信协议与 TypeScript 类型
-│   ├── sdk-core/      # 零依赖核心（WS 客户端、断线重连、离线队列、安全序列化、RPC 引擎、Bridge 代理追踪）
-│   ├── sdk-web/       # Vue / 原生 WebView 适配器（fetch/XHR/Vue 插件/内置存储与页面方法）
-│   ├── sdk-uniapp/    # UniApp 适配器（uni.connectSocket / uni.addInterceptor / 路由栈与缓存方法）
-│   ├── sdk-rn/        # React Native 适配器（ErrorUtils / fetch / AsyncStorage 插件）
-│   ├── server/        # 本地 Hub 服务（WS 网关 + REST API + 后端日志接入 + 托管前端控制台）
-│   ├── cli/           # 后端日志管道工具（logbridge-pipe）
-│   └── web/           # 亮色企业级 PC 监控后台（Vue 3 + Vite + Tailwind CSS）
-└── examples/
-    └── demo-app/      # 可直接运行的 Vue WebView 模拟客户端 Demo
-```
+[快速开始](#快速开始)　·　[控制台预览](#控制台预览)　·　[接入应用](#接入应用)　·　[接入后端](#接入后端)　·　[开发指南](#开发指南)
 
----
+</div>
 
-## 快速启动与体验
+[![LogBridge 架构图，展示移动端 SDK、后端日志、Hub 与调试控制台之间的数据流](docs/logbridge-architecture.png)](docs/logbridge-architecture.png)
 
-### 方式一：一键全量启动（最推荐）
+LogBridge 把手机上的 Console、网络请求、JSBridge 调用和后端日志汇集到本地控制台。用同一个 `TraceId` 查找一次请求的相关记录，也可以从电脑调用 App 注册的方法，直接查看返回值和耗时。
+
+## 快速开始
+
+准备好 **Node.js 20+** 和 **pnpm**。第一次体验只需要浏览器，仓库自带一个模拟移动端的 WebView 示例。
+
 ```bash
-# 在项目根目录 /Users/lovewcc/Documents/Me/New_logs 执行：
+git clone https://github.com/MarioGogogo/LogBridge.git
+cd LogBridge
+pnpm install
 pnpm dev
 ```
-会自动按顺序拉起：
-1. **Hub 服务端**：`http://localhost:9527`（WS: `ws://localhost:9527/ws`）
-2. **PC 企业监控后台**：`http://localhost:5173`
-3. **模拟移动端 WebView Demo**：`http://localhost:5174`
 
-### 方式二：单服务托管模式（最轻量）
-```bash
-pnpm start
-# 直接访问 http://localhost:9527 即可看到已构建的 PC 监控后台
-```
+打开 [调试控制台](http://localhost:5173) 和 [示例应用](http://localhost:5174)，把两个窗口并排放置。保持示例应用打开，让它与本地 Hub 保持连接。
 
-### 方式三：分终端手动按顺序启动
-```bash
-# 第 1 步（必须先启动）：本地 Hub 服务（9527）
-pnpm dev:server
+| 想验证什么 | 在哪里操作 | 预期结果 |
+| --- | --- | --- |
+| 一次下单经过哪些服务 | 在示例应用点击 **3. 发起业务请求** | 复制返回的 `TraceId`，在控制台搜索，查看网络请求、库存校验和订单生成记录 |
+| 为什么请求失败 | 点击 **4. 模拟 401 鉴权报错** | 在同一条链路上对照客户端响应和服务端鉴权日志 |
+| 电脑能否调用 App | 在控制台选择示例设备和 `app.showToast`，传入 `{"message":"你好，LogBridge"}` | 示例应用弹出提示，控制台显示返回值和耗时 |
 
-# 第 2 步：PC 监控后台（5173，依赖 9527）
-pnpm dev:web
+> [!TIP]
+> 设备列表为空时，先打开 [Hub 健康检查](http://127.0.0.1:9527/api/health)，再确认示例应用仍在运行。控制台连上 Hub 和手机连上 Hub 是两条独立的连接。
 
-# 第 3 步（可选，用于本地体验）：Vue WebView 模拟客户端 Demo（5174）
-pnpm dev:demo
-```
+## 控制台预览
 
----
+[![LogBridge 控制台，左侧选择设备，中间筛选日志，右侧调用 App 方法](docs/SnowShot_2026-12-17_01-17-14.png)](docs/SnowShot_2026-12-17_01-17-14.png)
 
-## 各端接入示例
+- **选择设备**　按客户端、日志级别和关键词筛选。跨端追踪时，清除单设备筛选以便同时看到后端记录。
+- **检查请求**　展开网络详情查看请求与响应，复制 cURL 复现问题。切换到 JSBridge 追踪可查看原生方法的参数和耗时。
+- **调用方法**　选择在线设备，编辑 JSON 参数并执行。可在调用历史中查看结果或重放请求。
 
-### 1. Vue + 原生 WebView 接入（`@logbridge/sdk-web`）
-```ts
-import { createApp } from 'vue'
-import { initWebLogBridge, createVueLogBridgePlugin } from '@logbridge/sdk-web'
-import App from './App.vue'
+## 接入应用
 
-const logbridge = initWebLogBridge({
-  serverUrl: 'ws://192.168.1.10:9527/ws', // 改为本机局域网 IP
-  deviceName: 'iPhone WebView',
-  appName: '我的混合App',
-  enabled: import.meta.env.DEV // 生产环境自动关闭
-})
+从 [dist-sdks](dist-sdks/) 复制对应的独立 JS 文件到应用中。下方示例假设 SDK 与初始化代码位于同一目录。真机请把 `192.168.1.10` 换成开发电脑的局域网地址，并确保设备能访问 TCP 端口 `9527`。
 
-// 注册供 PC 控制台远程调用的 App 方法
-logbridge.registerMethod({
-  name: 'user.resetToken',
-  group: '业务方法',
-  description: '重置登录态 Token',
-  sampleParams: { token: 'dev_token_123' },
-  handler: ({ token }) => {
-    localStorage.setItem('token', token)
-    return { ok: true, token }
-  }
-})
+> [!WARNING]
+> Hub 默认监听 `0.0.0.0:9527`。请在可信网络中使用，避免将调试接口直接暴露到公网。日志可能包含请求头、令牌和业务数据，分享前请脱敏。以下示例关闭内置 RPC，只注册需要调试的方法。
 
-// 代理追踪原生 JSBridge 调用
-const tracedBridge = logbridge.traceObject(window.NativeBridge, 'NativeBridge')
+### React Native
 
-const app = createApp(App)
-app.use(createVueLogBridgePlugin(logbridge))
-app.mount('#app')
-```
+```js
+import { initRNLogBridge } from './logbridge-rn.js';
 
-### 2. UniApp 接入（`@logbridge/sdk-uniapp`）
-```ts
-import { initUniAppLogBridge } from '@logbridge/sdk-uniapp'
-
-export const logbridge = initUniAppLogBridge({
+const bridge = initRNLogBridge({
   serverUrl: 'ws://192.168.1.10:9527/ws',
-  appName: 'UniApp商城',
-  enabled: process.env.NODE_ENV !== 'production'
-})
-
-// 内置已自动注册：uni.getSystemInfo / uni.getStorageAll / uni.setStorage / uni.clearStorage / uni.getPages / uni.navigateTo
-```
-
-### 3. React Native 接入（`@logbridge/sdk-rn`）
-```ts
-import AsyncStorage from '@react-native-async-storage/async-storage'
-import { initRNLogBridge } from '@logbridge/sdk-rn'
-
-export const logbridge = initRNLogBridge({
-  serverUrl: 'ws://192.168.1.10:9527/ws', // Android USB 调试可用 adb reverse tcp:9527 tcp:9527 + ws://127.0.0.1:9527/ws
-  deviceName: 'iOS Simulator RN',
-  appName: 'RN客户端',
+  deviceName: 'Android 测试机',
   enabled: __DEV__,
-  asyncStorage: AsyncStorage
-})
+  registerBuiltins: false,
+  onConnectionChange(state) {
+    console.info('LogBridge', state);
+  }
+});
 ```
 
-### 4. 本地后端服务日志接入（零代码侵入）
+首次连接期间可读取 `bridge.connected`。连接建立后回调收到 `connected`，断线等待重连时收到 `connecting`，销毁后收到 `stopped`。结束调试时调用 `bridge.destroy()`。
 
-**方式 A：CLI 管道转发（支持 Node / Java / Go / Python 任意终端输出）**
-```bash
-npm run dev | node packages/cli/dist/pipe.js --service order-api-server
+Android USB 调试也可运行 `adb reverse tcp:9527 tcp:9527`，再把地址设为 `ws://127.0.0.1:9527/ws`。
+
+<details>
+<summary><strong>UniApp 接入示例</strong></summary>
+
+```js
+import { initUniAppLogBridge } from './logbridge-uniapp.js';
+
+const bridge = initUniAppLogBridge({
+  uniInstance: uni,
+  serverUrl: 'ws://192.168.1.10:9527/ws',
+  enabled: process.env.NODE_ENV === 'development',
+  registerBuiltins: false
+});
 ```
 
-**方式 B：HTTP 接口推送**
+</details>
+
+<details>
+<summary><strong>Vue 3 / WebView 接入示例</strong></summary>
+
+```js
+import { createApp } from 'vue';
+import { initWebLogBridge, createVueLogBridgePlugin } from './logbridge-web.js';
+import App from './App.vue';
+
+const bridge = initWebLogBridge({
+  serverUrl: 'ws://192.168.1.10:9527/ws',
+  enabled: import.meta.env.DEV,
+  registerBuiltins: false
+});
+
+const app = createApp(App);
+app.use(createVueLogBridgePlugin(bridge));
+app.mount('#app');
+```
+
+如果宿主注入了 `window.NativeBridge`，通过 `bridge.traceObject(window.NativeBridge, 'NativeBridge')` 返回的代理调用原生方法，即可记录调用过程。
+
+</details>
+
+### 注册一个只读方法
+
+把下面的代码放在任一端的初始化代码之后。控制台选择 `diagnostics.ping` 并执行，即可确认设备能否收到指令。
+
+```js
+const unregister = bridge.registerMethod({
+  name: 'diagnostics.ping',
+  group: '连接诊断',
+  description: '返回设备时间和连接状态',
+  sampleParams: {},
+  handler: () => ({ now: Date.now(), connected: bridge.connected })
+});
+
+// 页面卸载时可调用 unregister() 移除此方法。
+```
+
+## 接入后端
+
+**通过 HTTP 写入结构化日志**。让后端读取请求头中的 `x-trace-id`，把它作为日志的 `traceId` 上报。下面的命令可单独验证接入，在控制台搜索 `tr-8f3a12` 即可找到这条日志。
+
 ```bash
 curl -X POST http://127.0.0.1:9527/api/logs/ingest \
   -H 'Content-Type: application/json' \
   -d '{"service":"order-api","level":"info","traceId":"tr-8f3a12","message":"订单创建成功"}'
 ```
+
+**转发现有终端输出**。在仓库根目录执行以下示例。将管道左侧换成实际服务的启动命令即可持续采集日志。
+
+```bash
+printf 'INFO traceId=tr-8f3a12 库存校验通过\n' | node packages/cli/dist/pipe.js --service order-api
+```
+
+## 开发指南
+
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm dev` | 启动 Hub、控制台和示例应用，默认端口分别为 9527、5173、5174 |
+| `pnpm dev:server` / `pnpm dev:web` / `pnpm dev:demo` | 分别启动单个开发服务 |
+| `pnpm build` | 编译工作区，并重新生成三个独立 SDK |
+| `pnpm start` | 构建后由 Hub 托管控制台，访问 [localhost:9527](http://localhost:9527) |
+| `pnpm typecheck` | 检查工作区 TypeScript 类型 |
+| `node --test scripts/logbridge-rn.test.mjs` | 验证旧版 JSC 兼容处理与 WebSocket 状态切换 |
+
+**源码导航**　[协议](packages/protocol/) · [核心客户端](packages/sdk-core/) · [React Native](packages/sdk-rn/) · [UniApp](packages/sdk-uniapp/) · [Web](packages/sdk-web/) · [Hub](packages/server/) · [控制台](packages/web/) · [CLI](packages/cli/) · [示例应用](examples/demo-app/)
+
+<div align="center">
+
+[返回顶部 ↑](#logbridge)
+
+</div>
