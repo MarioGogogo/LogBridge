@@ -1,0 +1,189 @@
+import { onMounted, onUnmounted, ref } from 'vue';
+import type {
+  ClientDeviceInfo,
+  DashboardToHubMessage,
+  HubStats,
+  HubToDashboardMessage,
+  LogEntry,
+  RpcHistoryRecord
+} from '@logbridge/protocol';
+
+const DEFAULT_STATS: HubStats = {
+  onlineApps: 0,
+  onlineBackends: 0,
+  totalLogs: 0,
+  bufferCapacity: 20000,
+  errorCount: 0,
+  rpcTotal: 0,
+  rpcSuccessCount: 0,
+  avgRpcDurationMs: 0
+};
+
+export function useLogBridgeHub() {
+  const wsConnected = ref(false);
+  const devices = ref<ClientDeviceInfo[]>([]);
+  const logs = ref<LogEntry[]>([]);
+  const rpcHistory = ref<RpcHistoryRecord[]>([]);
+  const stats = ref<HubStats>({ ...DEFAULT_STATS });
+  const serverInfo = ref<{ port: number; lanIps: string[] }>({ port: 9527, lanIps: [] });
+  const latestRpcResult = ref<RpcHistoryRecord | null>(null);
+  const rpcPendingMap = ref<Record<string, boolean>>({});
+
+  let ws: WebSocket | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let destroyed = false;
+
+  function getWsUrl(): string {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${protocol}//${window.location.host}/ws?role=dashboard`;
+  }
+
+  function connect() {
+    if (destroyed) return;
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+
+    ws = new WebSocket(getWsUrl());
+
+    ws.onopen = () => {
+      wsConnected.value = true;
+    };
+
+    ws.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(String(evt.data)) as HubToDashboardMessage;
+        handleMessage(msg);
+      } catch {
+        // ignore
+      }
+    };
+
+    ws.onclose = () => {
+      wsConnected.value = false;
+      ws = null;
+      if (!destroyed) {
+        reconnectTimer = setTimeout(connect, 2000);
+      }
+    };
+
+    ws.onerror = () => {
+      // onclose handles reconnect
+    };
+  }
+
+  function handleMessage(msg: HubToDashboardMessage) {
+    if (msg.type === 'dashboard:init') {
+      devices.value = msg.payload.devices;
+      logs.value = [...msg.payload.logs].reverse();
+      rpcHistory.value = msg.payload.rpcHistory;
+      stats.value = msg.payload.stats;
+      serverInfo.value = msg.payload.serverInfo;
+      if (msg.payload.rpcHistory.length > 0 && !latestRpcResult.value) {
+        latestRpcResult.value = msg.payload.rpcHistory[0];
+      }
+      return;
+    }
+
+    if (msg.type === 'device:update') {
+      const incoming = msg.payload;
+      const idx = devices.value.findIndex((d) => d.clientId === incoming.clientId);
+      if (idx >= 0) {
+        devices.value[idx] = incoming;
+      } else {
+        devices.value.unshift(incoming);
+      }
+      devices.value = [...devices.value].sort((a, b) => {
+        if (a.online !== b.online) return a.online ? -1 : 1;
+        return b.lastSeenAt - a.lastSeenAt;
+      });
+      return;
+    }
+
+    if (msg.type === 'devices:sync') {
+      devices.value = msg.payload.devices;
+      stats.value = msg.payload.stats;
+      return;
+    }
+
+    if (msg.type === 'log:push') {
+      const incomingDesc = [...msg.payload.entries].reverse();
+      logs.value = [...incomingDesc, ...logs.value].slice(0, 5000);
+      stats.value = msg.payload.stats;
+      return;
+    }
+
+    if (msg.type === 'logs:cleared') {
+      logs.value = [];
+      stats.value = msg.payload.stats;
+      return;
+    }
+
+    if (msg.type === 'rpc:result') {
+      const record = msg.payload.record;
+      delete rpcPendingMap.value[record.callId];
+      latestRpcResult.value = record;
+      rpcHistory.value = [record, ...rpcHistory.value.filter((r) => r.callId !== record.callId)].slice(0, 100);
+      stats.value = msg.payload.stats;
+    }
+  }
+
+  function invokeRpc(targetClientId: string, method: string, params: unknown): string | null {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return null;
+    const callId = `call-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    rpcPendingMap.value[callId] = true;
+    const req: DashboardToHubMessage = {
+      type: 'rpc:request',
+      payload: {
+        callId,
+        targetClientId,
+        method,
+        params,
+        timeoutMs: 15000
+      }
+    };
+    ws.send(JSON.stringify(req));
+    return callId;
+  }
+
+  async function clearLogs() {
+    await fetch('/api/logs', { method: 'DELETE' });
+  }
+
+  async function clearOfflineDevices() {
+    await fetch('/api/devices/offline', { method: 'DELETE' });
+  }
+
+  function exportLogs() {
+    window.open('/api/logs/export', '_blank');
+  }
+
+  onMounted(() => {
+    connect();
+  });
+
+  onUnmounted(() => {
+    destroyed = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    ws?.close();
+  });
+
+  return {
+    wsConnected,
+    devices,
+    logs,
+    rpcHistory,
+    stats,
+    serverInfo,
+    latestRpcResult,
+    rpcPendingMap,
+    invokeRpc,
+    clearLogs,
+    clearOfflineDevices,
+    exportLogs
+  };
+}
