@@ -1,7 +1,16 @@
 // LogBridge Standalone SDK (Zero Dependencies — copy directly into your app project)
 var __defProp = Object.defineProperty;
 var __defProps = Object.defineProperties;
-var __getOwnPropDescs = Object.getOwnPropertyDescriptors;
+var __getOwnPropDescs = Object.getOwnPropertyDescriptors || function (obj) {
+  var descriptors = Object.create(null);
+  var keys = Object.getOwnPropertyNames(obj);
+  if (Object.getOwnPropertySymbols) keys = keys.concat(Object.getOwnPropertySymbols(obj));
+  for (var i = 0; i < keys.length; i++) {
+    var descriptor = Object.getOwnPropertyDescriptor(obj, keys[i]);
+    if (descriptor) descriptors[keys[i]] = descriptor;
+  }
+  return descriptors;
+};
 var __getOwnPropSymbols = Object.getOwnPropertySymbols;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __propIsEnum = Object.prototype.propertyIsEnumerable;
@@ -282,6 +291,7 @@ var LogBridgeClient = class {
       });
       this.startHeartbeat();
       this.flush();
+      this.notifyConnectionChange("connected");
     });
     sock.onMessage((raw) => {
       if (this.socket !== sock || this.isDestroyed)
@@ -301,11 +311,14 @@ var LogBridgeClient = class {
       }
       this.cleanupSocket();
       this.scheduleReconnect();
+      this.notifyConnectionChange("connecting");
     });
     sock.onError(() => {
     });
   }
   destroy() {
+    if (this.isDestroyed)
+      return;
     this.isDestroyed = true;
     this.uninstallConsoleHook();
     if (this.flushTimer) {
@@ -317,6 +330,14 @@ var LogBridgeClient = class {
       this.reconnectTimer = null;
     }
     this.cleanupSocket();
+    this.notifyConnectionChange("stopped");
+  }
+  notifyConnectionChange(state) {
+    var _a, _b;
+    try {
+      (_b = (_a = this.options).onConnectionChange) == null ? void 0 : _b.call(_a, state);
+    } catch (e) {
+    }
   }
   registerMethod(reg) {
     this.methods.set(reg.name, reg);
@@ -618,10 +639,11 @@ var LogBridgeClient = class {
     }
     if (this.socket) {
       try {
-        this.socket.close();
+        const socket = this.socket;
+        this.socket = null;
+        socket.close();
       } catch (e) {
       }
-      this.socket = null;
     }
   }
   scheduleReconnect() {

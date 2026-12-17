@@ -48,6 +48,8 @@ export interface LogBridgeClientOptions {
   flushIntervalMs?: number;
   /** Custom transport factory (required for UniApp, optional on Web/RN) */
   socketFactory?: SocketFactory;
+  /** Socket opened, waiting to reconnect, or permanently stopped. */
+  onConnectionChange?: (state: 'connected' | 'connecting' | 'stopped') => void;
 }
 
 export function createStandardSocketFactory(): SocketFactory {
@@ -161,6 +163,7 @@ export class LogBridgeClient {
       });
       this.startHeartbeat();
       this.flush();
+      this.notifyConnectionChange('connected');
     });
 
     sock.onMessage((raw) => {
@@ -182,6 +185,7 @@ export class LogBridgeClient {
       }
       this.cleanupSocket();
       this.scheduleReconnect();
+      this.notifyConnectionChange('connecting');
     });
 
     sock.onError(() => {
@@ -190,6 +194,7 @@ export class LogBridgeClient {
   }
 
   public destroy(): void {
+    if (this.isDestroyed) return;
     this.isDestroyed = true;
     this.uninstallConsoleHook();
     if (this.flushTimer) {
@@ -201,6 +206,15 @@ export class LogBridgeClient {
       this.reconnectTimer = null;
     }
     this.cleanupSocket();
+    this.notifyConnectionChange('stopped');
+  }
+
+  private notifyConnectionChange(state: 'connected' | 'connecting' | 'stopped'): void {
+    try {
+      this.options.onConnectionChange?.(state);
+    } catch {
+      // A UI listener must not interrupt transport cleanup or reconnection.
+    }
   }
 
   public registerMethod(reg: RpcMethodRegistration): () => void {
@@ -520,11 +534,12 @@ export class LogBridgeClient {
     }
     if (this.socket) {
       try {
-        this.socket.close();
+        const socket = this.socket;
+        this.socket = null;
+        socket.close();
       } catch {
         // ignore
       }
-      this.socket = null;
     }
   }
 

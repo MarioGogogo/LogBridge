@@ -282,6 +282,7 @@ var LogBridgeClient = class {
       });
       this.startHeartbeat();
       this.flush();
+      this.notifyConnectionChange("connected");
     });
     sock.onMessage((raw) => {
       if (this.socket !== sock || this.isDestroyed)
@@ -301,11 +302,14 @@ var LogBridgeClient = class {
       }
       this.cleanupSocket();
       this.scheduleReconnect();
+      this.notifyConnectionChange("connecting");
     });
     sock.onError(() => {
     });
   }
   destroy() {
+    if (this.isDestroyed)
+      return;
     this.isDestroyed = true;
     this.uninstallConsoleHook();
     if (this.flushTimer) {
@@ -317,6 +321,14 @@ var LogBridgeClient = class {
       this.reconnectTimer = null;
     }
     this.cleanupSocket();
+    this.notifyConnectionChange("stopped");
+  }
+  notifyConnectionChange(state) {
+    var _a, _b;
+    try {
+      (_b = (_a = this.options).onConnectionChange) == null ? void 0 : _b.call(_a, state);
+    } catch (e) {
+    }
   }
   registerMethod(reg) {
     this.methods.set(reg.name, reg);
@@ -618,10 +630,11 @@ var LogBridgeClient = class {
     }
     if (this.socket) {
       try {
-        this.socket.close();
+        const socket = this.socket;
+        this.socket = null;
+        socket.close();
       } catch (e) {
       }
-      this.socket = null;
     }
   }
   scheduleReconnect() {

@@ -18,13 +18,14 @@ const outDir = path.join(rootDir, 'dist-sdks');
 fs.mkdirSync(outDir, { recursive: true });
 
 const targets = [
-  { entry: 'packages/sdk-rn/src/index.ts', outfile: 'dist-sdks/logbridge-rn.js' },
+  { entry: 'packages/sdk-rn/src/index.ts', outfile: 'dist-sdks/logbridge-rn.js', legacyJsc: true },
   { entry: 'packages/sdk-uniapp/src/index.ts', outfile: 'dist-sdks/logbridge-uniapp.js' },
   { entry: 'packages/sdk-web/src/index.ts', outfile: 'dist-sdks/logbridge-web.js' }
 ];
 
 for (const t of targets) {
-  await esbuild.build({
+  const result = await esbuild.build({
+    write: false,
     entryPoints: [path.join(rootDir, t.entry)],
     outfile: path.join(rootDir, t.outfile),
     bundle: true,
@@ -36,6 +37,22 @@ for (const t of targets) {
       js: '// LogBridge Standalone SDK (Zero Dependencies — copy directly into your app project)'
     }
   });
-  const sizeKb = (fs.statSync(path.join(rootDir, t.outfile)).size / 1024).toFixed(1);
+  let code = result.outputFiles[0].text;
+  if (t.legacyJsc) {
+    // esbuild's object spread helper uses an ES2017 API missing in older Android JSC.
+    // Patch only the local reference, leaving the host's Object untouched.
+    code = code.replace('= Object.getOwnPropertyDescriptors;', `= Object.getOwnPropertyDescriptors || function (obj) {
+  var descriptors = Object.create(null);
+  var keys = Object.getOwnPropertyNames(obj);
+  if (Object.getOwnPropertySymbols) keys = keys.concat(Object.getOwnPropertySymbols(obj));
+  for (var i = 0; i < keys.length; i++) {
+    var descriptor = Object.getOwnPropertyDescriptor(obj, keys[i]);
+    if (descriptor) descriptors[keys[i]] = descriptor;
+  }
+  return descriptors;
+};`);
+  }
+  fs.writeFileSync(path.join(rootDir, t.outfile), code);
+  const sizeKb = (Buffer.byteLength(code) / 1024).toFixed(1);
   console.log(`Bundled ${t.outfile} (${sizeKb} KB)`);
 }
