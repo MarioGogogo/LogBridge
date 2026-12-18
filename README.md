@@ -77,6 +77,23 @@ HTTPS 页面需要可用的 `wss://` 地址，例如 `wss://hub.example.com/ws`�
 
 ### React Native
 
+`logbridge-rn.js` 运行在 React Native 的 JS 层，无法直接采集原生层的日志、异常或网络请求。
+
+| 功能 | 支持情况 |
+| --- | --- |
+| JS 层 `console.log`、`console.warn`、`console.error` | ✅ |
+| JS 层异常捕获（`ErrorUtils`） | ✅ |
+| JS 层网络请求（Fetch、XHR） | ✅ |
+| AsyncStorage 读写 | ✅ 需启用内置 RPC 并传入 `asyncStorage` 实例 |
+| Hermes 运行环境信息 | ✅ 需启用内置 RPC |
+| Android 原生 Logcat 日志 | ❌ |
+| iOS 原生 NSLog 日志 | ❌ |
+| Java / Kotlin / Swift 原生异常 | ❌ |
+| Native Crash（原生崩溃） | ❌ |
+| 原生层独立发起的网络请求 | ❌ |
+
+以下示例通过 `registerBuiltins: false` 关闭了内置 RPC。如需使用表中的内置方法，请将其设为 `true`。
+
 ```js
 import { initRNLogBridge } from './logbridge-rn.js';
 

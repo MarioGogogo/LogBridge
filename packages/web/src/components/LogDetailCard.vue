@@ -106,16 +106,18 @@ function levelBadgeClass(level: string): string {
 
 <template>
   <Teleport to="body">
-    <div v-if="entry" class="fixed inset-0 z-50 flex justify-end">
-      <!-- 浅色半透明遮罩，点击即关闭 -->
+    <Transition name="log-backdrop">
       <div
-        class="fixed inset-0 bg-[#111827]/20 transition-opacity"
+        v-if="entry"
+        class="fixed inset-0 z-50 bg-[#111827]/20"
         @click="emit('close')"
       ></div>
+    </Transition>
 
-      <!-- 经典企业后台右侧滑出抽屉 (Ant Design Drawer 风格) -->
+    <Transition name="log-drawer">
       <aside
-        class="relative z-10 w-[680px] max-w-[92vw] h-full bg-white shadow-2xl border-l border-[#e5e7eb] flex flex-col"
+        v-if="entry"
+        class="fixed right-0 top-0 z-50 w-[680px] max-w-[92vw] h-full bg-white shadow-2xl border-l border-[#e5e7eb] flex flex-col"
       >
         <!-- 抽屉顶栏 -->
         <div class="px-5 py-3.5 border-b border-[#f0f0f0] flex items-center justify-between bg-[#fafafa] shrink-0">
@@ -394,6 +396,33 @@ function levelBadgeClass(level: string): string {
           </button>
         </div>
       </aside>
-    </div>
+    </Transition>
   </Teleport>
 </template>
+
+<style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .log-backdrop-enter-active,
+  .log-backdrop-leave-active {
+    transition: opacity 200ms ease;
+  }
+
+  .log-backdrop-enter-from,
+  .log-backdrop-leave-to {
+    opacity: 0;
+  }
+
+  .log-drawer-enter-active {
+    transition: transform 280ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .log-drawer-leave-active {
+    transition: transform 200ms ease-in;
+  }
+
+  .log-drawer-enter-from,
+  .log-drawer-leave-to {
+    transform: translateX(100%);
+  }
+}
+</style>
