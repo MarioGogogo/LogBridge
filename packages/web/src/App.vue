@@ -10,6 +10,7 @@ import LogDetailCard from './components/LogDetailCard.vue';
 type NavTab = 'logs' | 'network' | 'bridge' | 'backend' | 'rpc';
 
 const {
+  claim, pairing, pairedId, pairError,
   wsConnected,
   devices,
   logs,
@@ -23,6 +24,23 @@ const {
   clearOfflineDevices,
   exportLogs
 } = useLogBridgeHub();
+
+const pairDialog = ref<HTMLDialogElement>();
+const pairCode = ref('');
+function openPairing() {
+  pairCode.value = '';
+  pairError.value = '';
+  pairDialog.value?.showModal();
+}
+
+watch(pairedId, (id) => {
+  if (!id) return;
+  pairDialog.value?.close();
+  resetFilters();
+  activeMenu.value = 'logs';
+  filterTarget.value = { clientId: id };
+  rpcPanelRef.value?.selectDevice(id);
+});
 
 const activeMenu = ref<NavTab>('logs');
 type LogSource = { platform: PlatformType } | { clientId: string };
@@ -255,6 +273,31 @@ function categoryLabel(cat: string): string {
               RPC
             </span>
           </button>
+
+          <div class="px-3 mt-4">
+            <button type="button" aria-haspopup="dialog" :disabled="!wsConnected || pairing" @click="openPairing"
+              class="w-full rounded-md py-2 bg-[#1677ff] text-white font-medium hover:bg-blue-600 cursor-pointer disabled:opacity-50">
+              <span aria-hidden="true">＋</span> 添加设备
+            </button>
+          </div>
+          <dialog ref="pairDialog" aria-labelledby="pair-title" class="m-auto w-[350px] max-w-[92vw] rounded-2xl p-5 shadow-xl backdrop:bg-slate-950/40 text-slate-800">
+            <form class="space-y-4 text-sm" @submit.prevent="claim(pairCode)">
+              <div>
+                <h2 id="pair-title" class="text-lg font-semibold">添加设备</h2>
+                <p class="mt-1 text-slate-500">在模拟客户端打开「远程诊断」，获取配对码。</p>
+              </div>
+              <input v-model="pairCode" aria-label="四位配对码" inputmode="numeric" autocomplete="one-time-code"
+                maxlength="4" pattern="[0-9]{4}" placeholder="0000" autofocus required :readonly="pairing"
+                class="w-full rounded-xl border border-slate-300 py-3 pl-[0.6em] font-mono text-center text-3xl tracking-[0.6em] placeholder:text-slate-300 focus:outline-blue-500"
+                @input="pairError = ''; pairCode = ($event.target as HTMLInputElement).value.replace(/\D/g, '')" />
+              <p v-if="pairError" role="alert" class="text-xs text-red-600">{{ pairError }}</p>
+              <div class="flex gap-3">
+                <button type="button" class="flex-1 rounded-lg border border-slate-200 py-2.5 cursor-pointer" @click="pairDialog?.close()">取消</button>
+                <button type="submit" :disabled="pairing || !wsConnected || pairCode.length !== 4"
+                  class="flex-1 rounded-lg bg-blue-600 text-white py-2.5 cursor-pointer disabled:opacity-50">{{ pairing ? '连接中…' : '连接设备' }}</button>
+              </div>
+            </form>
+          </dialog>
 
           <!-- 在线 App 设备 -->
           <div class="mt-4 px-4 py-1.5 text-[11px] font-medium text-[#9ca3af] flex items-center justify-between">

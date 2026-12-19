@@ -108,11 +108,13 @@ export interface HubStats {
 
 // Client -> Hub messages
 export type ClientToHubMessage =
+  | { type: 'pair:end' }
   | {
       type: 'client:hello';
       payload: Omit<ClientDeviceInfo, 'connectedAt' | 'lastSeenAt' | 'online'> & {
         /** True when clientId was auto-generated rather than explicitly configured */
         autoClientId?: boolean;
+        pairing?: { token?: string };
       };
     }
   | {
@@ -139,11 +141,13 @@ export type ClientToHubMessage =
 
 // Hub -> Client messages
 export type HubToClientMessage =
+  | { type: 'pair:code'; payload: { code: string; ttl: number } }
   | {
       type: 'hub:welcome';
       payload: {
         clientId: string;
         serverTime: number;
+        pairingToken?: string;
       };
     }
   | {
@@ -163,6 +167,7 @@ export type HubToClientMessage =
 
 // Hub -> Dashboard messages
 export type HubToDashboardMessage =
+  | { type: 'pair:result'; payload: { clientId: string } | { error: string } }
   | {
       type: 'dashboard:init';
       payload: {
@@ -197,6 +202,7 @@ export type HubToDashboardMessage =
   | {
       type: 'logs:cleared';
       payload: {
+        keepClientIds?: string[];
         stats: HubStats;
       };
     }
@@ -214,6 +220,7 @@ export type HubToDashboardMessage =
 
 // Dashboard -> Hub messages
 export type DashboardToHubMessage =
+  | { type: 'pair:claim'; payload: { code: string } }
   | {
       type: 'rpc:request';
       payload: RpcRequestPayload;

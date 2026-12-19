@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import type { LogBridgeClient } from '@logbridge/sdk-web';
 import { useDiagnostics } from './diagnostics';
 import { errorCases } from './errorCases';
@@ -8,11 +8,14 @@ const token = ref((import.meta.env.DEV && localStorage.getItem('demo_token')) ||
 const currentRoute = ref('/pages/order/confirm');
 const toastMsg = ref('');
 const lastActionLog = ref('等待操作…');
-const { dialog, address, error, state, client, hubHttp, connect, stop } = useDiagnostics(registerMethods, (message) => {
+const { dialog, address, error, state, client, hubHttp, connect, stop, manual, code, remaining, openDiagnosis, switchMode } = useDiagnostics(registerMethods, (message) => {
   lastActionLog.value = message;
   showToast(message);
 });
 const connected = computed(() => state.value === 'connected');
+watch(connected, (online) => {
+  if (online) console.info('WebView Demo 初始化完成', { userId: 1024, route: currentRoute.value });
+});
 const addressInput = ref<HTMLInputElement>();
 const secure = location.protocol === 'https:';
 const checkoutState = ref<'idle' | 'loading' | 'failed'>('idle');
@@ -151,8 +154,6 @@ function registerMethods(logbridge: LogBridgeClient) {
       stack: ['/pages/home/index', '/pages/cart/index', currentRoute.value]
     })
   });
-
-  console.info('WebView Demo 初始化完成', { userId: 1024, route: currentRoute.value });
 }
 
 function emitConsoleLogs() {
@@ -174,7 +175,7 @@ async function callNativeBridge() {
 }
 
 async function requestCreateOrder() {
-  if (!hubHttp.value) return dialog.value?.showModal();
+  if (!hubHttp.value) return openDiagnosis();
   const res = await fetch(`${hubHttp.value}/demo-backend/orders/create`, {
     method: 'POST',
     headers: {
@@ -189,7 +190,7 @@ async function requestCreateOrder() {
 }
 
 async function requestAuthError() {
-  if (!hubHttp.value) return dialog.value?.showModal();
+  if (!hubHttp.value) return openDiagnosis();
   const res = await fetch(`${hubHttp.value}/demo-backend/auth/error`, {
     headers: { Authorization: `Bearer ${token.value}` }
   });
@@ -219,10 +220,10 @@ async function requestAuthError() {
             aria-haspopup="dialog"
             :aria-label="connected ? '远程诊断，LogBridge 已接入' : state === 'connecting' ? '远程诊断，正在连接' : '远程诊断'"
             class="flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-full bg-white/15 border border-white/30 hover:bg-white/25 cursor-pointer"
-            @click="dialog?.showModal()"
+            @click="openDiagnosis()"
           >
             <span class="size-2 rounded-full" :class="connected ? 'bg-emerald-300' : state === 'connecting' ? 'bg-amber-300 animate-pulse' : 'bg-white/70'"></span>
-            {{ connected ? 'LogBridge 已接入' : state === 'connecting' ? '连接中…' : '远程诊断' }}
+            {{ connected ? 'LogBridge 已接入' : code ? '等待配对' : state === 'connecting' ? '连接中…' : '远程诊断' }}
             <span aria-hidden="true">›</span>
           </button>
         </div>
@@ -244,7 +245,21 @@ async function requestAuthError() {
               {{ connected ? 'LogBridge 已接入。结束诊断后将停止上报日志和接收远程调用。' : '仅连接可信的 LogBridge。接入后将上报日志和请求详情，并允许对方调用 Demo 方法。' }}
             </p>
           </div>
-          <div>
+          <div v-if="!connected" class="flex rounded-lg bg-slate-100 p-1 text-xs">
+            <button v-for="(label, i) in ['配对码连接', '手动连接']" :key="label" type="button"
+              class="flex-1 rounded-md py-2 cursor-pointer" :aria-pressed="manual === Boolean(i)"
+              :class="manual === Boolean(i) ? 'bg-white text-blue-600 font-medium shadow-sm' : 'text-slate-500'"
+              @click="manual !== Boolean(i) && switchMode()">{{ label }}</button>
+          </div>
+          <div v-if="!manual && !connected" class="text-center space-y-3">
+            <p class="text-slate-600">在监控台点击「添加设备」，输入配对码</p>
+            <div class="flex justify-center gap-2 font-mono text-3xl font-semibold text-blue-600" role="status">
+              <span v-for="(digit, i) in (code || '····')" :key="i" class="grid place-items-center w-12 h-15 rounded-xl bg-blue-50 border border-blue-100">{{ digit }}</span>
+            </div>
+            <p v-if="error" role="alert" class="text-xs text-red-600">{{ error }}</p>
+            <p v-else class="text-xs text-slate-500">{{ code ? '等待配对 · ' + remaining + ' 秒后过期' : '正在连接 Hub…' }}</p>
+          </div>
+          <div v-if="manual">
             <label for="hub-address" class="block mb-1.5 font-medium">Hub 地址</label>
             <div class="relative">
               <input
@@ -287,6 +302,8 @@ async function requestAuthError() {
               {{ connected ? '返回' : '取消' }}
             </button>
             <button v-if="connected" type="button" class="flex-1 rounded-lg bg-red-50 text-red-600 py-2.5 cursor-pointer" @click="disconnect">断开连接</button>
+            <button v-else-if="!manual" type="submit" :disabled="!code && !error"
+              class="flex-1 rounded-lg bg-blue-600 text-white py-2.5 cursor-pointer disabled:opacity-60">重新生成</button>
             <button v-else type="submit" :disabled="state === 'connecting'" class="flex-1 rounded-lg bg-blue-600 text-white py-2.5 cursor-pointer disabled:opacity-60">
               {{ state === 'connecting' ? '连接中…' : '连接 LogBridge' }}
             </button>

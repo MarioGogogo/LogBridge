@@ -15,6 +15,7 @@ import type {
   RpcRequestPayload,
   RpcResponsePayload
 } from '@logbridge/protocol';
+import { Pairing } from './pairing.js';
 import { HubStore } from './store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -107,26 +108,52 @@ export function startHubServer(options?: { port?: number; host?: string }) {
   const store = new HubStore(20000);
   const clientConns = new Map<string, ClientConnMeta>();
   const deviceRemoteAddr = new Map<string, string>();
-  const dashboardSockets = new Set<WebSocket>();
+  const pairing = new Pairing();
+  const dashboardSockets = new Map<WebSocket, string>();
   const pendingRpcs = new Map<string, PendingRpc>();
 
-  function broadcastToDashboards(msg: HubToDashboardMessage): void {
-    const raw = JSON.stringify(msg);
-    for (const ws of dashboardSockets) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(raw);
+  type Update =
+    | { type: 'devices:sync' }
+    | { type: 'logs:cleared'; cleared: (id: string) => boolean }
+    | { type: 'log:push'; payload: { entries: LogEntry[] } }
+    | { type: 'rpc:result'; payload: { record: RpcHistoryRecord } }
+    | Extract<HubToDashboardMessage, { type: 'device:update' }>;
+
+  function broadcastToDashboards(msg: Update): void {
+    for (const [ws, owner] of dashboardSockets) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const visible = (id: string) => pairing.visible(id, owner);
+      const send = (message: HubToDashboardMessage) => ws.send(JSON.stringify(message));
+      switch (msg.type) {
+        case 'device:update':
+          if (visible(msg.payload.clientId)) send(msg);
+          break;
+        case 'devices:sync': {
+          const devices = store.getDevices().filter(d => visible(d.clientId));
+          send({ type: msg.type, payload: { devices, stats: store.getStats(visible) } });
+          break;
+        }
+        case 'log:push': {
+          const entries = msg.payload.entries.filter(entry => visible(entry.clientId));
+          if (entries.length) send({ type: msg.type, payload: { entries, stats: store.getStats(visible) } });
+          break;
+        }
+        case 'rpc:result': {
+          const { record } = msg.payload;
+          if (visible(record.clientId)) send({ type: msg.type, payload: { record, stats: store.getStats(visible) } });
+          break;
+        }
+        case 'logs:cleared': {
+          const keepClientIds = pairing.ownedIds(owner).filter(id => !msg.cleared(id));
+          send({ type: msg.type, payload: { keepClientIds, stats: store.getStats(visible) } });
+          break;
+        }
       }
     }
   }
 
   function broadcastDevicesSync(): void {
-    broadcastToDashboards({
-      type: 'devices:sync',
-      payload: {
-        devices: store.getDevices(),
-        stats: store.getStats()
-      }
-    });
+    broadcastToDashboards({ type: 'devices:sync' });
   }
 
   function replaceAndCloseSocket(targetWs: WebSocket, reason: string): void {
@@ -207,7 +234,7 @@ export function startHubServer(options?: { port?: number; host?: string }) {
     if (appended.length > 0) {
       broadcastToDashboards({
         type: 'log:push',
-        payload: { entries: appended, stats: store.getStats() }
+        payload: { entries: appended }
       });
     }
     return appended;
@@ -235,7 +262,7 @@ export function startHubServer(options?: { port?: number; host?: string }) {
         });
         broadcastToDashboards({
           type: 'rpc:result',
-          payload: { record: failedRecord, stats: store.getStats() }
+          payload: { record: failedRecord }
         });
         resolve(failedRecord);
         return;
@@ -257,7 +284,7 @@ export function startHubServer(options?: { port?: number; host?: string }) {
         });
         broadcastToDashboards({
           type: 'rpc:result',
-          payload: { record: timeoutRecord, stats: store.getStats() }
+          payload: { record: timeoutRecord }
         });
         resolve(timeoutRecord);
       }, timeoutMs);
@@ -302,11 +329,11 @@ export function startHubServer(options?: { port?: number; host?: string }) {
 
     broadcastToDashboards({
       type: 'log:push',
-      payload: { entries: appended, stats: store.getStats() }
+      payload: { entries: appended }
     });
     broadcastToDashboards({
       type: 'rpc:result',
-      payload: { record, stats: store.getStats() }
+      payload: { record }
     });
 
     pending?.resolve?.(record);
@@ -329,23 +356,26 @@ export function startHubServer(options?: { port?: number; host?: string }) {
       return;
     }
 
+    const owner = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+    const visible = (id: string) => pairing.visible(id, owner);
+    const view = pathname.startsWith('/api/') && req.method === 'GET' ? store.view(visible) : store;
     // REST APIs
     if (pathname === '/api/health' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, port, lanIps, stats: store.getStats() });
+      return sendJson(res, 200, { ok: true, port, lanIps, stats: view.getStats() });
     }
 
     if (pathname === '/api/state' && req.method === 'GET') {
       return sendJson(res, 200, {
-        devices: store.getDevices(),
-        logs: store.getLogs(500),
-        rpcHistory: store.getRpcHistory(50),
-        stats: store.getStats(),
+        devices: view.getDevices(),
+        logs: view.getLogs(500),
+        rpcHistory: view.getRpcHistory(50),
+        stats: view.getStats(),
         serverInfo: { port, lanIps }
       });
     }
 
     if (pathname === '/api/logs/export' && req.method === 'GET') {
-      const payload = JSON.stringify(store.getAllLogs(), null, 2);
+      const payload = JSON.stringify(view.getAllLogs(), null, 2);
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Disposition': `attachment; filename="logbridge-export-${Date.now()}.json"`,
@@ -356,13 +386,13 @@ export function startHubServer(options?: { port?: number; host?: string }) {
     }
 
     if (pathname === '/api/logs' && req.method === 'DELETE') {
-      store.clearLogs();
-      broadcastToDashboards({ type: 'logs:cleared', payload: { stats: store.getStats() } });
+      store.clearLogs(visible);
+      broadcastToDashboards({ type: 'logs:cleared', cleared: visible });
       return sendJson(res, 200, { ok: true });
     }
 
     if (pathname === '/api/devices/offline' && req.method === 'DELETE') {
-      const removedIds = store.clearOfflineDevices();
+      const removedIds = store.clearOfflineDevices(visible);
       for (const id of removedIds) {
         deviceRemoteAddr.delete(id);
       }
@@ -387,6 +417,7 @@ export function startHubServer(options?: { port?: number; host?: string }) {
         if (!body.targetClientId || !body.method) {
           return sendJson(res, 400, { ok: false, error: 'targetClientId and method are required' });
         }
+        if (!visible(body.targetClientId)) return sendJson(res, 403, { error: 'Forbidden' });
         const record = await dispatchRpcRequest({
           callId: body.callId || `call-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           targetClientId: body.targetClientId,
@@ -510,18 +541,21 @@ export function startHubServer(options?: { port?: number; host?: string }) {
   wss.on('connection', (ws, req) => {
     const urlObj = new URL(req.url || '/ws', `http://localhost:${port}`);
     const role = urlObj.searchParams.get('role') || 'client';
-    let boundClientId = urlObj.searchParams.get('clientId') || '';
+    let boundClientId = '';
     const remoteAddress = normalizeRemoteAddr(req.socket?.remoteAddress);
 
     if (role === 'dashboard') {
-      dashboardSockets.add(ws);
+      const owner = ws.protocol.match(/^dashboard-([a-f0-9]{64})$/)?.[1] ?? '';
+      const visible = (id: string) => pairing.visible(id, owner);
+      dashboardSockets.set(ws, owner);
+      const view = store.view(visible);
       const initMsg: HubToDashboardMessage = {
         type: 'dashboard:init',
         payload: {
-          devices: store.getDevices(),
-          logs: store.getLogs(500),
-          rpcHistory: store.getRpcHistory(50),
-          stats: store.getStats(),
+          devices: view.getDevices(),
+          logs: view.getLogs(500),
+          rpcHistory: view.getRpcHistory(50),
+          stats: view.getStats(),
           serverInfo: { port, lanIps }
         }
       };
@@ -532,7 +566,10 @@ export function startHubServer(options?: { port?: number; host?: string }) {
           const msg = JSON.parse(raw.toString()) as DashboardToHubMessage;
           if (msg.type === 'ping') {
             ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
-          } else if (msg.type === 'rpc:request') {
+          } else if (msg.type === 'pair:claim' && owner) {
+            const payload = pairing.claim(msg.payload.code, owner, remoteAddress);
+            ws.send(JSON.stringify({ type: 'pair:result', payload } satisfies HubToDashboardMessage));
+          } else if (msg.type === 'rpc:request' && visible(msg.payload.targetClientId)) {
             void dispatchRpcRequest(msg.payload);
           }
         } catch {
@@ -571,83 +608,102 @@ export function startHubServer(options?: { port?: number; host?: string }) {
           return;
         }
         if (msg.type === 'client:hello') {
-          const { autoClientId: autoFlag, ...devicePayload } = msg.payload;
+          if (boundClientId || typeof msg.payload.clientId !== 'string' || !msg.payload.clientId) return;
+          const { autoClientId: autoFlag, pairing: request, ...devicePayload } = msg.payload;
           boundClientId = devicePayload.clientId;
           const incomingAuto = isAutoClientId(boundClientId, autoFlag);
 
-          // 1. Replace any existing socket sharing the exact same clientId
-          const prevSameId = clientConns.get(boundClientId);
-          if (prevSameId && prevSameId.ws !== ws) {
-            clientConns.delete(boundClientId);
-            replaceAndCloseSocket(prevSameId.ws, 'Replaced by reconnected session');
-          }
+          const activate = (pairingToken?: string) => {
+            // 1. Replace any existing socket sharing the exact same clientId
+            const prevSameId = clientConns.get(boundClientId);
+            if (prevSameId && prevSameId.ws !== ws) {
+              clientConns.delete(boundClientId);
+              replaceAndCloseSocket(prevSameId.ws, 'Replaced by reconnected session');
+            }
 
-          // 2. Deduplicate previous auto-generated sessions from the same device & IP
-          if (devicePayload.platform !== 'backend') {
-            const candidates = store.findMatchingDevices({
-              platform: devicePayload.platform,
-              appName: devicePayload.appName,
-              deviceName: devicePayload.deviceName,
-              excludeClientId: boundClientId
-            });
-            for (const oldDev of candidates) {
-              const oldAddr = deviceRemoteAddr.get(oldDev.clientId);
-              if (oldAddr && oldAddr !== remoteAddress) continue;
-              const oldConn = clientConns.get(oldDev.clientId);
-              const oldIsAuto = isAutoClientId(oldDev.clientId, oldConn?.autoClientId);
-              if (!incomingAuto || !oldIsAuto) continue;
+            // 2. Deduplicate previous auto-generated sessions from the same device & IP
+            if (!pairingToken && devicePayload.platform !== 'backend') {
+              const candidates = store.findMatchingDevices({
+                platform: devicePayload.platform,
+                appName: devicePayload.appName,
+                deviceName: devicePayload.deviceName,
+                excludeClientId: boundClientId
+              });
+              for (const oldDev of candidates) {
+                if (!pairing.visible(oldDev.clientId)) continue;
+                const oldAddr = deviceRemoteAddr.get(oldDev.clientId);
+                if (oldAddr && oldAddr !== remoteAddress) continue;
+                const oldConn = clientConns.get(oldDev.clientId);
+                const oldIsAuto = isAutoClientId(oldDev.clientId, oldConn?.autoClientId);
+                if (!incomingAuto || !oldIsAuto) continue;
 
-              const replaceOnlineSession =
-                devicePayload.platform === 'rn' || devicePayload.platform === 'uniapp';
-              if (!oldDev.online || replaceOnlineSession) {
-                if (oldConn && oldConn.ws !== ws) {
-                  clientConns.delete(oldDev.clientId);
-                  replaceAndCloseSocket(oldConn.ws, 'Replaced by newer session from same device');
+                const replaceOnlineSession =
+                  devicePayload.platform === 'rn' || devicePayload.platform === 'uniapp';
+                if (!oldDev.online || replaceOnlineSession) {
+                  if (oldConn && oldConn.ws !== ws) {
+                    clientConns.delete(oldDev.clientId);
+                    replaceAndCloseSocket(oldConn.ws, 'Replaced by newer session from same device');
+                  }
+                  deviceRemoteAddr.delete(oldDev.clientId);
+                  store.removeDevice(oldDev.clientId);
                 }
-                deviceRemoteAddr.delete(oldDev.clientId);
-                store.removeDevice(oldDev.clientId);
               }
             }
-          }
 
-          clientConns.set(boundClientId, {
-            ws,
-            clientId: boundClientId,
-            remoteAddress,
-            autoClientId: incomingAuto,
-            lastSeenAt: Date.now()
-          });
-          deviceRemoteAddr.set(boundClientId, remoteAddress);
+            clientConns.set(boundClientId, {
+              ws,
+              clientId: boundClientId,
+              remoteAddress,
+              autoClientId: incomingAuto,
+              lastSeenAt: Date.now()
+            });
+            deviceRemoteAddr.set(boundClientId, remoteAddress);
 
-          store.upsertDevice(devicePayload, true);
-          ws.send(
-            JSON.stringify({
-              type: 'hub:welcome',
-              payload: { clientId: boundClientId, serverTime: Date.now() }
-            } satisfies HubToClientMessage)
-          );
-          broadcastDevicesSync();
+            store.upsertDevice(devicePayload, true);
+            ws.send(
+              JSON.stringify({
+                type: 'hub:welcome',
+                payload: { clientId: boundClientId, serverTime: Date.now(), pairingToken }
+              } satisfies HubToClientMessage)
+            );
+            broadcastDevicesSync();
+          };
+          const token = pairing.resume(boundClientId, request?.token);
+          if (token) activate(token);
+          else if (!pairing.visible(boundClientId)) ws.close(4000, 'Invalid session');
+          else if (request) {
+            if (store.getDevice(boundClientId)) return ws.close(4000, 'Duplicate device');
+            pairing.offer(ws, boundClientId, activate);
+          } else activate();
+          return;
+        }
+        if (clientConns.get(boundClientId)?.ws !== ws) return;
+        if (msg.type === 'pair:end') {
+          pairing.revoke(boundClientId);
+          ws.close(1000, 'Disconnected');
           return;
         }
         if (msg.type === 'client:methods') {
-          const dev = store.updateDeviceMethods(msg.payload.clientId, msg.payload.methods);
+          const dev = store.updateDeviceMethods(boundClientId, msg.payload.methods);
           if (dev) {
             broadcastToDashboards({ type: 'device:update', payload: dev });
           }
           return;
         }
         if (msg.type === 'log:batch') {
-          const appended = store.appendLogs(msg.payload.entries);
+          const appended = store.appendLogs(msg.payload.entries.filter(entry => entry.clientId === boundClientId));
           if (appended.length > 0) {
             broadcastToDashboards({
               type: 'log:push',
-              payload: { entries: appended, stats: store.getStats() }
+              payload: { entries: appended }
             });
           }
           return;
         }
         if (msg.type === 'rpc:response') {
-          handleRpcResponse(msg.payload);
+          if (msg.payload.clientId === boundClientId && pendingRpcs.get(msg.payload.callId)?.request.targetClientId === boundClientId) {
+            handleRpcResponse(msg.payload);
+          }
         }
       } catch {
         // ignore invalid JSON frame
@@ -658,6 +714,11 @@ export function startHubServer(options?: { port?: number; host?: string }) {
       const conn = boundClientId ? clientConns.get(boundClientId) : undefined;
       if (boundClientId && conn && conn.ws === ws) {
         clientConns.delete(boundClientId);
+        if (!pairing.visible(boundClientId)) {
+          setTimeout(() => {
+            if (!clientConns.has(boundClientId)) pairing.revoke(boundClientId);
+          }, 30000).unref();
+        }
         const dev = store.markDeviceOffline(boundClientId);
         if (dev) {
           broadcastDevicesSync();

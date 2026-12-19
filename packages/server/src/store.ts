@@ -11,7 +11,7 @@ export class HubStore {
   private logs: LogEntry[] = [];
   private devices = new Map<string, ClientDeviceInfo>();
   private rpcHistory: RpcHistoryRecord[] = [];
-  private totalLogsReceived = 0;
+  private totals = new Map<string, number>();
 
   constructor(bufferCapacity = 20000) {
     this.bufferCapacity = bufferCapacity;
@@ -60,10 +60,10 @@ export class HubStore {
     return this.devices.delete(clientId);
   }
 
-  public clearOfflineDevices(): string[] {
+  public clearOfflineDevices(visible = (_id: string) => true): string[] {
     const removed: string[] = [];
     for (const [id, dev] of this.devices.entries()) {
-      if (!dev.online && dev.platform !== 'backend') {
+      if (visible(id) && !dev.online && dev.platform !== 'backend') {
         this.devices.delete(id);
         removed.push(id);
       }
@@ -106,7 +106,7 @@ export class HubStore {
     if (entries.length === 0) return [];
     for (const entry of entries) {
       this.logs.push(entry);
-      this.totalLogsReceived++;
+      this.totals.set(entry.clientId, (this.totals.get(entry.clientId) ?? 0) + 1);
     }
     if (this.logs.length > this.bufferCapacity) {
       this.logs.splice(0, this.logs.length - this.bufferCapacity);
@@ -123,8 +123,8 @@ export class HubStore {
     return [...this.logs];
   }
 
-  public clearLogs(): void {
-    this.logs = [];
+  public clearLogs(visible = (_id: string) => true): void {
+    this.logs = this.logs.filter(l => !visible(l.clientId));
   }
 
   public recordRpc(record: RpcHistoryRecord): RpcHistoryRecord {
@@ -139,22 +139,32 @@ export class HubStore {
     return this.rpcHistory.slice(0, limit);
   }
 
-  public getStats(): HubStats {
-    const allDevices = Array.from(this.devices.values());
+  public view(visible: (id: string) => boolean): HubStore {
+    const scoped = new HubStore(this.bufferCapacity);
+    scoped.devices = new Map([...this.devices].filter(([id]) => visible(id)));
+    scoped.logs = this.logs.filter(l => visible(l.clientId));
+    scoped.rpcHistory = this.rpcHistory.filter(r => visible(r.clientId));
+    scoped.totals = new Map([...this.totals].filter(([id]) => visible(id)));
+    return scoped;
+  }
+
+  public getStats(visible = (_id: string) => true): HubStats {
+    const history = this.rpcHistory.filter(r => visible(r.clientId));
+    const allDevices = Array.from(this.devices.values()).filter(d => visible(d.clientId));
     const onlineApps = allDevices.filter((d) => d.online && d.platform !== 'backend').length;
     const onlineBackends = allDevices.filter((d) => d.online && d.platform === 'backend').length;
-    const errorCount = this.logs.filter((l) => l.level === 'error').length;
-    const rpcTotal = this.rpcHistory.length;
-    const rpcSuccessCount = this.rpcHistory.filter((r) => r.ok).length;
+    const errorCount = this.logs.filter((l) => l.level === 'error' && visible(l.clientId)).length;
+    const rpcTotal = history.length;
+    const rpcSuccessCount = history.filter((r) => r.ok).length;
     const avgRpcDurationMs =
       rpcTotal > 0
-        ? Math.round(this.rpcHistory.reduce((acc, r) => acc + r.durationMs, 0) / rpcTotal)
+        ? Math.round(history.reduce((acc, r) => acc + r.durationMs, 0) / rpcTotal)
         : 0;
 
     return {
       onlineApps,
       onlineBackends,
-      totalLogs: this.totalLogsReceived,
+      totalLogs: Array.from(this.totals).reduce((sum, [id, n]) => visible(id) ? sum + n : sum, 0),
       bufferCapacity: this.bufferCapacity,
       errorCount,
       rpcTotal,

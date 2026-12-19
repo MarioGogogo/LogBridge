@@ -223,6 +223,7 @@ var LogBridgeClient = class {
     __publicField(this, "clientId");
     __publicField(this, "options");
     __publicField(this, "socket", null);
+    __publicField(this, "pairingToken");
     __publicField(this, "isConnected", false);
     __publicField(this, "isDestroyed", false);
     __publicField(this, "reconnectAttempts", 0);
@@ -278,6 +279,7 @@ var LogBridgeClient = class {
         payload: {
           clientId: this.clientId,
           autoClientId: this.autoClientId,
+          pairing: this.options.onPairingCode ? { token: this.pairingToken } : void 0,
           deviceName: this.options.deviceName,
           appName: this.options.appName,
           platform: this.options.platform,
@@ -287,7 +289,7 @@ var LogBridgeClient = class {
           methods: this.getMethodDescriptors()
         }
       });
-      if (!this.options.waitForWelcome)
+      if (!this.options.waitForWelcome && !this.options.onPairingCode)
         this.markConnected();
     });
     sock.onMessage((raw) => {
@@ -316,6 +318,9 @@ var LogBridgeClient = class {
   destroy() {
     if (this.isDestroyed)
       return;
+    if (this.pairingToken)
+      this.sendMessage({ type: "pair:end" });
+    this.pairingToken = void 0;
     this.isDestroyed = true;
     this.uninstallConsoleHook();
     if (this.flushTimer) {
@@ -354,6 +359,8 @@ var LogBridgeClient = class {
   }
   log(level, message, extra) {
     if (!this.options.enabled)
+      return;
+    if (this.options.onPairingCode && !this.pairingToken)
       return;
     const payloadSerializeOpts = (extra == null ? void 0 : extra.category) === "network" ? { maxDepth: 16, maxArrayLength: 500, maxKeys: 200, maxStringLength: 16e3 } : void 0;
     const entry = {
@@ -534,13 +541,22 @@ var LogBridgeClient = class {
   }
   handleHubMessage(msg) {
     return __async(this, null, function* () {
-      var _a;
+      var _a, _b, _c;
       if (msg.type === "hub:replaced") {
         this.destroy();
         return;
       }
       if (!this.isConnected) {
-        if (msg.type === "hub:welcome" && ((_a = msg.payload) == null ? void 0 : _a.clientId) === this.clientId) {
+        if (msg.type === "pair:code") {
+          this.pairingToken = void 0;
+          this.logQueue = [];
+          (_b = (_a = this.options).onPairingCode) == null ? void 0 : _b.call(_a, msg.payload.code, msg.payload.ttl);
+          return;
+        }
+        if (msg.type === "hub:welcome" && ((_c = msg.payload) == null ? void 0 : _c.clientId) === this.clientId) {
+          if (this.options.onPairingCode && !msg.payload.pairingToken)
+            return;
+          this.pairingToken = msg.payload.pairingToken;
           this.markConnected();
           this.syncMethodsToHub();
         }

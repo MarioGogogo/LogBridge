@@ -20,6 +20,32 @@ const DEFAULT_STATS: HubStats = {
 };
 
 export function useLogBridgeHub() {
+  const key = 'logbridge.dashboard';
+  const owner = sessionStorage.getItem(key) || Array.from(crypto.getRandomValues(new Uint8Array(32)),
+    byte => byte.toString(16).padStart(2, '0')).join('');
+  sessionStorage.setItem(key, owner);
+  const headers = { Authorization: 'Bearer ' + owner };
+  const pairError = ref('');
+  const pairing = ref(false);
+  const pairedId = ref('');
+  let pairTimer: number | undefined;
+
+  function finishPairing(error = '') {
+    window.clearTimeout(pairTimer);
+    pairing.value = false;
+    pairError.value = error;
+  }
+
+  function claim(code: string) {
+    if (pairing.value || !/^\d{4}$/.test(code)) return;
+    if (ws?.readyState !== WebSocket.OPEN) return finishPairing('监控台已离线，请等待重连。');
+    pairing.value = true;
+    pairError.value = '';
+    pairedId.value = '';
+    ws.send(JSON.stringify({ type: 'pair:claim', payload: { code } } satisfies DashboardToHubMessage));
+    pairTimer = window.setTimeout(() => finishPairing('配对超时，请重试。'), 10000);
+  }
+
   const wsConnected = ref(false);
   const devices = ref<ClientDeviceInfo[]>([]);
   const logs = ref<LogEntry[]>([]);
@@ -48,7 +74,7 @@ export function useLogBridgeHub() {
       }
     }
 
-    ws = new WebSocket(getWsUrl());
+    ws = new WebSocket(getWsUrl(), 'dashboard-' + owner);
 
     ws.onopen = () => {
       wsConnected.value = true;
@@ -64,6 +90,7 @@ export function useLogBridgeHub() {
     };
 
     ws.onclose = () => {
+      if (pairing.value) finishPairing('连接中断，请稍后重试。');
       wsConnected.value = false;
       ws = null;
       if (!destroyed) {
@@ -77,6 +104,14 @@ export function useLogBridgeHub() {
   }
 
   function handleMessage(msg: HubToDashboardMessage) {
+    if (msg.type === 'pair:result') {
+      if ('error' in msg.payload) finishPairing(msg.payload.error);
+      else {
+        finishPairing();
+        pairedId.value = msg.payload.clientId;
+      }
+      return;
+    }
     if (msg.type === 'dashboard:init') {
       devices.value = msg.payload.devices;
       logs.value = [...msg.payload.logs].reverse();
@@ -118,7 +153,8 @@ export function useLogBridgeHub() {
     }
 
     if (msg.type === 'logs:cleared') {
-      logs.value = [];
+      const keep = new Set(msg.payload.keepClientIds);
+      logs.value = logs.value.filter(entry => keep.has(entry.clientId));
       stats.value = msg.payload.stats;
       return;
     }
@@ -151,15 +187,21 @@ export function useLogBridgeHub() {
   }
 
   async function clearLogs() {
-    await fetch('/api/logs', { method: 'DELETE' });
+    await fetch('/api/logs', { method: 'DELETE', headers });
   }
 
   async function clearOfflineDevices() {
-    await fetch('/api/devices/offline', { method: 'DELETE' });
+    await fetch('/api/devices/offline', { method: 'DELETE', headers });
   }
 
-  function exportLogs() {
-    window.open('/api/logs/export', '_blank');
+  async function exportLogs() {
+    const response = await fetch('/api/logs/export', { headers });
+    if (!response.ok) return;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await response.blob());
+    link.download = 'logbridge-export-' + Date.now() + '.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
 
   onMounted(() => {
@@ -168,11 +210,13 @@ export function useLogBridgeHub() {
 
   onUnmounted(() => {
     destroyed = true;
+    window.clearTimeout(pairTimer);
     if (reconnectTimer) clearTimeout(reconnectTimer);
     ws?.close();
   });
 
   return {
+    claim, pairing, pairedId, pairError,
     wsConnected,
     devices,
     logs,

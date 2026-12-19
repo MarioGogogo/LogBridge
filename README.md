@@ -6,7 +6,7 @@
 
 React Native · UniApp · Vue / WebView · Node.js 20+
 
-[快速开始](#快速开始)　·　[控制台预览](#控制台预览)　·　[接入应用](#接入应用)　·　[接入后端](#接入后端)　·　[开发指南](#开发指南)
+[快速开始](#快速开始)　·　[四位码配对](#四位码配对)　·　[固定域名配置](#固定域名配置)　·　[控制台预览](#控制台预览)　·　[接入应用](#接入应用)　·　[接入后端](#接入后端)　·　[开发指南](#开发指南)
 
 </div>
 
@@ -21,27 +21,34 @@ LogBridge 把手机上的 Console、网络请求、JSBridge 调用和后端日�
 ```bash
 git clone https://github.com/MarioGogogo/LogBridge.git
 cd LogBridge
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-打开 [调试控制台](http://localhost:5173) 和 [示例应用](http://localhost:5174)，把两个窗口并排放置。保持示例应用打开，让它与本地 Hub 保持连接。
+### 四位码配对
+
+在同一台电脑上打开下面两个页面，无需填写服务器地址。Vue WebView 模拟客户端的开发版和打包版都默认关闭远程诊断。
+
+1. 在 [Vue WebView 模拟客户端](http://localhost:5174) 右上角点击 **远程诊断**，保持配对码弹窗打开。
+2. 在 [LogBridge 监控台](http://localhost:5173) 左侧点击 **＋ 添加设备**，输入四位数字（保留开头的 0），点击 **连接设备**。
+3. 客户端显示 **LogBridge 已接入** 后，监控台会自动选中该设备。在客户端点击 **1. 发送 Console INFO / WARN 日志**，确认监控台出现商品详情和库存预警两条日志。
+
+| 操作 | 结果 |
+| --- | --- |
+| 换码或取消 | 配对码有效期为 120 秒，成功使用一次即失效。点击「重新生成」换码，点击「取消」停止等待。 |
+| 输入错误 | 核对当前弹窗中的数字。Hub 看到的同一来源地址在一分钟内累计失败 5 次后，会暂时限制重试。 |
+| 刷新或断网 | 刷新同一监控台标签页可保留配对。客户端短暂断网会自动重连，刷新客户端或重启 Hub 后需重新配对。 |
+| 结束诊断 | 在客户端点击「LogBridge 已接入」→「断开连接」，停止上报日志和接收远程调用。 |
+
+### 验证请求与远程调用
+
+配对后默认只显示该设备的日志。要追踪前后端请求，先将监控台的「日志来源」切换为「全部设备与后端」，再搜索 `TraceId`。
 
 | 想验证什么 | 在哪里操作 | 预期结果 |
 | --- | --- | --- |
 | 一次下单经过哪些服务 | 在示例应用点击 **3. 发起业务请求** | 复制返回的 `TraceId`，在控制台搜索，查看网络请求、库存校验和订单生成记录 |
 | 为什么请求失败 | 点击 **4. 模拟 401 鉴权报错** | 在同一条链路上对照客户端响应和服务端鉴权日志 |
 | 电脑能否调用 App | 在控制台选择示例设备和 `app.showToast`，传入 `{"message":"你好，LogBridge"}` | 示例应用弹出提示，控制台显示返回值和耗时 |
-
-### 打包版 Demo 的远程诊断
-
-`pnpm dev` 下，Demo 自动连接当前主机的 9527 端口。运行 `pnpm --filter @logbridge/demo-app... build` 后，可把 `examples/demo-app/dist/` 中的文件部署到静态站点。打包版每次打开页面都默认关闭诊断，不保存 Hub 地址。
-
-1. 点击右上角「远程诊断」，输入手机能访问的可信 Hub 地址，例如 `192.168.1.10:9527` 或 `ws://192.168.1.10:9527/ws`。只填主机时默认端口为 9527。
-2. 点击「连接 LogBridge」。收到与本机客户端 ID 一致的 `hub:welcome` 后，页面才提示「LogBridge 已接入」。10 秒内未确认可检查地址和网络后重试。
-3. 点击接入状态，选择「断开连接」结束本次诊断。打包版断线后需要重新手动连接。
-
-HTTPS 页面需要可用的 `wss://` 地址，例如 `wss://hub.example.com/ws`。内置 Hub 默认只提供 HTTP 和 WS。使用反向代理时，将 WebSocket 路径 `/ws` 和示例接口 `/demo-backend/` 转发到同一 Hub。握手仅确认协议连接，不验证服务端身份。诊断期间会发送日志和示例请求详情，请仅在受控环境使用。打包版仅开放 `app.showToast`、`bridge.callNative` 和 `router.getPages` 三个示例方法。
 
 ### 验证前端异常
 
@@ -60,6 +67,29 @@ HTTPS 页面需要可用的 `wss://` 地址，例如 `wss://hub.example.com/ws`�
 > [!TIP]
 > 设备列表为空时，先打开 [Hub 健康检查](http://127.0.0.1:9527/api/health)，再确认示例应用仍在运行。控制台连上 Hub 和手机连上 Hub 是两条独立的连接。
 
+## 固定域名配置
+
+模拟客户端默认连接 `ws://localhost:9527/ws`。监控台使用同源 `/ws`，开发时由 Vite 转发到本机 9527 端口。**双方必须连接同一个 Hub**，配对码只在签发它的 Hub 上有效。
+
+真机上的 `localhost` 指向手机自身。在 [examples/demo-app](examples/demo-app/) 下创建 `.env.local`，按使用场景选择一个地址。
+
+```dotenv
+# 局域网调试时，换成运行 Hub 的电脑 IP
+VITE_LOGBRIDGE_URL=ws://192.168.1.10:9527/ws
+
+# 使用 Cloudflare Tunnel 固定域名时，改用下面这一行，并注释掉上面的地址
+# VITE_LOGBRIDGE_URL=wss://hub.example.com/ws
+```
+
+修改后重启 Demo 开发服务。部署静态页面时，运行 `pnpm --filter @logbridge/demo-app... build` 并重新部署 `examples/demo-app/dist/`。这个变量只配置模拟客户端，监控台仍连接其所在站点的 Hub。
+
+使用 Cloudflare Tunnel 时，可将固定域名映射到运行 Hub 的电脑上的 `http://localhost:9527`。运行 `pnpm build` 和 `pnpm start` 后，Hub 可直接托管监控台。若使用其他反向代理，请把监控台的 `/ws`、`/api/` 和示例请求的 `/demo-backend/` 转发到同一个 Hub。HTTPS 页面请使用 `wss://`。
+
+临时直连时，在「远程诊断」中切换到 **手动连接**，填写 `192.168.1.10:9527` 或完整 WebSocket 地址，点击「连接 LogBridge」。这种方式跳过配对。
+
+> [!WARNING]
+> 配对设备的日志和 RPC 仅对完成配对的监控台会话开放。手动直连的设备和后端服务日志仍由各监控台共享。公网部署前请为监控台和 API 配置身份验证与访问控制。打包版 Demo 仅开放 `app.showToast`、`bridge.callNative` 和 `router.getPages` 三个示例方法。
+
 ## 控制台预览
 
 [![LogBridge 控制台，左侧选择设备，中间筛选日志，右侧调用 App 方法](docs/SnowShot_2026-12-17_01-17-14.png)](docs/SnowShot_2026-12-17_01-17-14.png)
@@ -69,6 +99,8 @@ HTTPS 页面需要可用的 `wss://` 地址，例如 `wss://hub.example.com/ws`�
 - **调用方法**　选择在线设备，编辑 JSON 参数并执行。可在调用历史中查看结果或重放请求。
 
 ## 接入应用
+
+仓库中的四位码弹窗目前仅在 Vue WebView 模拟客户端提供。下方 React Native、UniApp 和 Vue 示例均使用直连。若要在自己的应用中实现配对，可在初始化时传入 `onPairingCode(code, ttl)`，用弹窗展示四位字符串 `code` 和剩余秒数 `ttl`，收到 `onConnectionChange('connected')` 后关闭弹窗。完整实现见 [模拟客户端的连接逻辑](examples/demo-app/src/diagnostics.ts)。
 
 从 [dist-sdks](dist-sdks/) 复制对应的独立 JS 文件到应用中。下方示例假设 SDK 与初始化代码位于同一目录。真机请把 `192.168.1.10` 换成开发电脑的局域网地址，并确保设备能访问 TCP 端口 `9527`。
 
@@ -192,6 +224,7 @@ printf 'INFO traceId=tr-8f3a12 库存校验通过\n' | node packages/cli/dist/pi
 | `pnpm build` | 编译工作区，并重新生成三个独立 SDK |
 | `pnpm start` | 构建后由 Hub 托管控制台，访问 [localhost:9527](http://localhost:9527) |
 | `pnpm typecheck` | 检查工作区 TypeScript 类型 |
+| `node --test packages/server/test/pairing.test.mjs` | 先运行 `pnpm build`，再验证一次性配对码、取消配对、日志隔离、RPC 权限和断线重连 |
 | `node --test scripts/logbridge-rn.test.mjs` | 验证旧版 JSC 兼容处理与 WebSocket 状态切换 |
 
 **源码导航**　[协议](packages/protocol/) · [核心客户端](packages/sdk-core/) · [React Native](packages/sdk-rn/) · [UniApp](packages/sdk-uniapp/) · [Web](packages/sdk-web/) · [Hub](packages/server/) · [控制台](packages/web/) · [CLI](packages/cli/) · [示例应用](examples/demo-app/)

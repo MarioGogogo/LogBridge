@@ -50,6 +50,8 @@ export interface LogBridgeClientOptions {
   socketFactory?: SocketFactory;
   /** Wait for a matching hub:welcome before sending logs, accepting RPC or reporting connected. */
   waitForWelcome?: boolean;
+  /** Opt into pairing. The code lifetime is in seconds. */
+  onPairingCode?: (code: string, ttl: number) => void;
   /** Transport ready, waiting to reconnect, or permanently stopped. */
   onConnectionChange?: (state: 'connected' | 'connecting' | 'stopped') => void;
 }
@@ -90,6 +92,7 @@ export class LogBridgeClient {
     LogBridgeClientOptions;
 
   private socket: SocketLike | null = null;
+  private pairingToken?: string;
   private isConnected = false;
   private isDestroyed = false;
   private reconnectAttempts = 0;
@@ -152,6 +155,7 @@ export class LogBridgeClient {
         payload: {
           clientId: this.clientId,
           autoClientId: this.autoClientId,
+          pairing: this.options.onPairingCode ? { token: this.pairingToken } : undefined,
           deviceName: this.options.deviceName,
           appName: this.options.appName,
           platform: this.options.platform,
@@ -161,7 +165,7 @@ export class LogBridgeClient {
           methods: this.getMethodDescriptors()
         }
       });
-      if (!this.options.waitForWelcome) this.markConnected();
+      if (!this.options.waitForWelcome && !this.options.onPairingCode) this.markConnected();
     });
 
     sock.onMessage((raw) => {
@@ -193,6 +197,8 @@ export class LogBridgeClient {
 
   public destroy(): void {
     if (this.isDestroyed) return;
+    if (this.pairingToken) this.sendMessage({ type: 'pair:end' });
+    this.pairingToken = undefined;
     this.isDestroyed = true;
     this.uninstallConsoleHook();
     if (this.flushTimer) {
@@ -243,6 +249,7 @@ export class LogBridgeClient {
     }
   ): void {
     if (!this.options.enabled) return;
+    if (this.options.onPairingCode && !this.pairingToken) return;
     const payloadSerializeOpts =
       extra?.category === 'network'
         ? { maxDepth: 16, maxArrayLength: 500, maxKeys: 200, maxStringLength: 16000 }
@@ -434,7 +441,15 @@ export class LogBridgeClient {
       return;
     }
     if (!this.isConnected) {
+      if (msg.type === 'pair:code') {
+        this.pairingToken = undefined;
+        this.logQueue = [];
+        this.options.onPairingCode?.(msg.payload.code, msg.payload.ttl);
+        return;
+      }
       if (msg.type === 'hub:welcome' && msg.payload?.clientId === this.clientId) {
+        if (this.options.onPairingCode && !msg.payload.pairingToken) return;
+        this.pairingToken = msg.payload.pairingToken;
         this.markConnected();
         this.syncMethodsToHub();
       }

@@ -1,4 +1,4 @@
-import { getCurrentInstance, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import { getCurrentInstance, onBeforeUnmount, ref, shallowRef } from 'vue';
 import { createVueLogBridgePlugin, initWebLogBridge, type LogBridgeClient } from '@logbridge/sdk-web';
 
 const secure = location.protocol === 'https:';
@@ -28,7 +28,30 @@ function parseEndpoint(input: string) {
 export function useDiagnostics(register: (client: LogBridgeClient) => void, notify: (message: string) => void) {
   const app = getCurrentInstance()!.appContext.app;
   const dialog = ref<HTMLDialogElement>();
-  const address = ref('');
+  const fixedHub = import.meta.env.VITE_LOGBRIDGE_URL || 'ws://localhost:9527/ws';
+  const address = ref(fixedHub);
+  const manual = ref(false);
+  const code = ref('');
+  const remaining = ref(0);
+  let countdown: number | undefined;
+
+  function clearCode() {
+    window.clearInterval(countdown);
+    code.value = '';
+    remaining.value = 0;
+  }
+
+  function openDiagnosis() {
+    dialog.value?.showModal();
+    if (!client.value && !manual.value) connect();
+  }
+
+  function switchMode() {
+    stop();
+    error.value = '';
+    manual.value = !manual.value;
+    if (!manual.value) connect();
+  }
   const error = ref('');
   const state = ref<'idle' | 'connecting' | 'connected'>('idle');
   const client = shallowRef<LogBridgeClient>();
@@ -37,6 +60,7 @@ export function useDiagnostics(register: (client: LogBridgeClient) => void, noti
   let restoreVue: (() => void) | undefined;
 
   function stop() {
+    clearCode();
     window.clearTimeout(timeout);
     const previous = client.value;
     client.value = undefined;
@@ -53,17 +77,18 @@ export function useDiagnostics(register: (client: LogBridgeClient) => void, noti
     if (!dialog.value?.open) notify(message);
   }
 
-  function connect(automatic = false) {
-    if (client.value) return;
+  function connect() {
+    if (state.value === 'connected') return;
+    stop();
     error.value = '';
     let serverUrl: string;
     try {
-      serverUrl = parseEndpoint(address.value);
+      serverUrl = parseEndpoint(manual.value ? address.value : fixedHub);
     } catch (err) {
       error.value = (err as Error).message;
       return;
     }
-    address.value = serverUrl;
+    if (manual.value) address.value = serverUrl;
     state.value = 'connecting';
     const session = initWebLogBridge({
       serverUrl,
@@ -74,18 +99,35 @@ export function useDiagnostics(register: (client: LogBridgeClient) => void, noti
       allowEval: import.meta.env.DEV,
       registerBuiltins: import.meta.env.DEV,
       waitForWelcome: true,
+      onPairingCode: manual.value ? undefined : (value, ttl) => {
+        if (client.value !== session) return;
+        window.clearTimeout(timeout);
+        clearCode();
+        code.value = value;
+        remaining.value = ttl;
+        const deadline = Date.now() + ttl * 1000;
+        if (!dialog.value?.open) dialog.value?.showModal();
+        countdown = window.setInterval(() => {
+          remaining.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+          if (!remaining.value) fail('配对码已过期，请重新生成。');
+        }, 500);
+      },
       onConnectionChange(status) {
         if (client.value !== session) return;
         if (status === 'connected') {
           window.clearTimeout(timeout);
+          timeout = undefined;
+          clearCode();
           state.value = 'connected';
           hubHttp.value = new URL(serverUrl.replace(/^ws/, 'http')).origin;
           dialog.value?.close();
           notify('LogBridge 已接入');
-        } else if (status === 'connecting' && automatic) {
+        } else if (status === 'connecting' && !manual.value && !code.value) {
           state.value = 'connecting';
           hubHttp.value = '';
+          timeout ??= window.setTimeout(() => fail('重连超时，请重新配对。'), 20000);
         } else {
+          if (code.value && remaining.value <= 1) return fail('配对码已过期，请重新生成。');
           fail(state.value === 'connected' ? 'LogBridge 连接已断开' : '连接失败，请检查 Hub 地址和网络。');
         }
       }
@@ -98,17 +140,9 @@ export function useDiagnostics(register: (client: LogBridgeClient) => void, noti
       delete globalProperties.$logbridge;
     };
     register(session);
-    if (!automatic) {
-      timeout = window.setTimeout(() => fail('连接超时，未收到 Hub 确认，请检查地址。'), 10000);
-    }
+    timeout = window.setTimeout(() => fail('连接超时，请检查 Hub 地址和网络。'), 10000);
   }
 
-  onMounted(() => {
-    if (import.meta.env.DEV) {
-      address.value = `${protocol}://${location.hostname || '127.0.0.1'}:9527/ws`;
-      connect(true);
-    }
-  });
   onBeforeUnmount(stop);
-  return { dialog, address, error, state, client, hubHttp, connect, stop };
+  return { dialog, address, error, state, client, hubHttp, connect, stop, manual, code, remaining, openDiagnosis, switchMode };
 }
