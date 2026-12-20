@@ -93,7 +93,9 @@ export function initRNLogBridge(options: RNLogBridgeOptions): LogBridgeClient {
     state.client = null;
   }
 
-  const resolvedClientId = options.clientId || state.clientId;
+  // The Hub retains paired IDs for log ownership. Only direct connections
+  // share a cached ID. Reconnects reuse the existing client and its token.
+  const resolvedClientId = options.clientId || (options.onPairingCode ? undefined : state.clientId);
   const client = new LogBridgeClient({
     ...options,
     clientId: resolvedClientId,
@@ -101,7 +103,7 @@ export function initRNLogBridge(options: RNLogBridgeOptions): LogBridgeClient {
     deviceName: options.deviceName || 'React Native Device'
   });
 
-  state.clientId = client.clientId;
+  if (!options.onPairingCode) state.clientId = client.clientId;
   state.client = client.options.enabled ? client : null;
 
   if (!client.options.enabled) {
