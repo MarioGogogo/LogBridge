@@ -35,6 +35,7 @@ export interface ClientDeviceInfo {
 }
 
 export interface NetworkPayload {
+  rpcMethod?: string;
   method: string;
   url: string;
   status?: number;

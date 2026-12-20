@@ -42,6 +42,8 @@ export interface LogBridgeClientOptions {
   enabled?: boolean;
   /** Auto hook global console.* */
   hookConsole?: boolean;
+  /** Opt in only for trusted diagnostics. JSON bodies may contain credentials. */
+  fullNetworkPayload?: boolean;
   /** Max buffered offline logs */
   maxQueueSize?: number;
   /** Flush batch interval in ms */
@@ -254,6 +256,19 @@ export class LogBridgeClient {
       extra?.category === 'network'
         ? { maxDepth: 16, maxArrayLength: 500, maxKeys: 200, maxStringLength: 16000 }
         : undefined;
+    let payload: unknown;
+    if (extra?.payload !== undefined) {
+      if (this.options.fullNetworkPayload && extra.category === 'network') {
+        try {
+          // Snapshot JSON before the caller can mutate it. Fall back for cycles and BigInt.
+          payload = JSON.parse(JSON.stringify(extra.payload));
+        } catch {
+          payload = safeSerialize(extra.payload, payloadSerializeOpts);
+        }
+      } else {
+        payload = safeSerialize(extra.payload, payloadSerializeOpts);
+      }
+    }
     const entry: LogEntry = {
       id: createId('log'),
       ts: Date.now(),
@@ -264,8 +279,7 @@ export class LogBridgeClient {
       category: extra?.category || 'console',
       message,
       args: extra?.args ? (safeSerialize(extra.args) as unknown[]) : undefined,
-      payload:
-        extra?.payload !== undefined ? safeSerialize(extra.payload, payloadSerializeOpts) : undefined,
+      payload,
       stack: extra?.stack,
       traceId: extra?.traceId
     };
