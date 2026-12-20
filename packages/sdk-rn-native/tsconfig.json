@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "outDir": "dist",
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "target": "ES2019",
+    "declarationMap": false,
+    "sourceMap": false,
+    "noEmitOnError": true,
+    "paths": {
+      "@logbridge/sdk-core": ["../sdk-core/src/index.ts"],
+      "@logbridge/protocol": ["../protocol/src/index.ts"]
+    }
+  },
+  "files": ["../sdk-rn/src/index.ts"]
+}

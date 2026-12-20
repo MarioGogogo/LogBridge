@@ -1,0 +1,22 @@
+{
+  "name": "@logbridge/sdk-rn-native",
+  "version": "0.3.0",
+  "license": "UNLICENSED",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "files": ["dist", "Package.swift", "index.js", "index.d.ts", "specs", "android/build.gradle", "android/src", "ios", "LogBridgeNative.podspec"],
+  "peerDependencies": {"react-native": ">=0.89.0"},
+  "peerDependenciesMeta": {"react-native": {"optional": true}},
+  "codegenConfig": {
+    "name": "LogBridgeNativeSpec",
+    "type": "modules",
+    "jsSrcsDir": "specs",
+    "android": {"javaPackageName": "com.logbridge.nativekit"},
+    "ios": {"modulesProvider": {"LogBridgeNative": "LBModule"}}
+  }
+}
