@@ -363,6 +363,18 @@ var LogBridgeClient = class {
     if (this.options.onPairingCode && !this.pairingToken)
       return;
     const payloadSerializeOpts = (extra == null ? void 0 : extra.category) === "network" ? { maxDepth: 16, maxArrayLength: 500, maxKeys: 200, maxStringLength: 16e3 } : void 0;
+    let payload;
+    if ((extra == null ? void 0 : extra.payload) !== void 0) {
+      if (this.options.fullNetworkPayload && extra.category === "network") {
+        try {
+          payload = JSON.parse(JSON.stringify(extra.payload));
+        } catch (e) {
+          payload = safeSerialize(extra.payload, payloadSerializeOpts);
+        }
+      } else {
+        payload = safeSerialize(extra.payload, payloadSerializeOpts);
+      }
+    }
     const entry = {
       id: createId("log"),
       ts: Date.now(),
@@ -373,7 +385,7 @@ var LogBridgeClient = class {
       category: (extra == null ? void 0 : extra.category) || "console",
       message,
       args: (extra == null ? void 0 : extra.args) ? safeSerialize(extra.args) : void 0,
-      payload: (extra == null ? void 0 : extra.payload) !== void 0 ? safeSerialize(extra.payload, payloadSerializeOpts) : void 0,
+      payload,
       stack: extra == null ? void 0 : extra.stack,
       traceId: extra == null ? void 0 : extra.traceId
     };
@@ -392,7 +404,8 @@ var LogBridgeClient = class {
     const level = isErr ? "error" : isSlow ? "warn" : "info";
     const statusLabel = network.error ? `ERR: ${network.error}` : `${(_a = network.status) != null ? _a : 0}`;
     const durationLabel = network.durationMs !== void 0 ? ` (${network.durationMs}ms)` : "";
-    this.log(level, `${network.method.toUpperCase()} ${network.url} ${statusLabel}${durationLabel}`, {
+    const label = network.rpcMethod ? `${network.url} [${network.rpcMethod}]` : network.url;
+    this.log(level, `${network.method.toUpperCase()} ${label} ${statusLabel}${durationLabel}`, {
       category: "network",
       payload: network,
       traceId
@@ -541,7 +554,7 @@ var LogBridgeClient = class {
   }
   handleHubMessage(msg) {
     return __async(this, null, function* () {
-      var _a, _b, _c;
+      var _a, _b, _c, _d, _e;
       if (msg.type === "hub:replaced") {
         this.destroy();
         return;
@@ -557,6 +570,13 @@ var LogBridgeClient = class {
           if (this.options.onPairingCode && !msg.payload.pairingToken)
             return;
           this.pairingToken = msg.payload.pairingToken;
+          const grant = msg.payload.nativeGrant;
+          if (this.options.onPairingCode && this.pairingToken && grant) {
+            try {
+              (_e = (_d = this.options).onNativeGrant) == null ? void 0 : _e.call(_d, grant.token, grant.ttlMs);
+            } catch (e) {
+            }
+          }
           this.markConnected();
           this.syncMethodsToHub();
         }
@@ -734,13 +754,13 @@ function initRNLogBridge(options) {
     }
     state.client = null;
   }
-  const resolvedClientId = options.clientId || state.clientId;
+  const resolvedClientId = options.clientId || (options.onPairingCode ? void 0 : state.clientId);
   const client = new LogBridgeClient(__spreadProps(__spreadValues({}, options), {
     clientId: resolvedClientId,
     platform: "rn",
     deviceName: options.deviceName || "React Native Device"
   }));
-  state.clientId = client.clientId;
+  if (!options.onPairingCode) state.clientId = client.clientId;
   state.client = client.options.enabled ? client : null;
   if (!client.options.enabled) {
     return client;
