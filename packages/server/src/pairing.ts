@@ -9,6 +9,32 @@ type Result = Extract<HubToDashboardMessage, { type: 'pair:result' }>['payload']
 export class Pairing {
   private waiting = new Map<string, Pending & { id: string }>();
   private sessions = new Map<string, { owner: string; token: string }>();
+  private grants = new Map<string, { id: string; expires: number; seen: Set<string> }>();
+  private nativeTokens = new Map<string, string>();
+
+  issueNative(id: string) {
+    let token = this.nativeTokens.get(id);
+    if (!token) {
+      token = 'np_' + randomBytes(32).toString('hex');
+      this.nativeTokens.set(id, token);
+      this.grants.set(token, { id, expires: Date.now() + 1800000, seen: new Set() });
+      setTimeout(() => this.revokeNative(id), 1800000).unref();
+    }
+    const grant = this.grants.get(token);
+    return grant && { token, ttlMs: grant.expires - Date.now() };
+  }
+
+  native(token: string) {
+    const grant = this.grants.get(token);
+    return grant && Date.now() < grant.expires ? grant : undefined;
+  }
+
+  private revokeNative(id: string) {
+    const token = this.nativeTokens.get(id);
+    if (token) this.grants.delete(token);
+    this.nativeTokens.delete(id);
+  }
+
   private failures = new Map<string, number[]>();
 
   visible(id: string, owner?: string) {
@@ -20,7 +46,8 @@ export class Pairing {
     return [...this.sessions].filter(([, session]) => session.owner === owner).map(([id]) => id);
   }
 
-  revoke(id: string) {
+  revoke(id: string, allowReplay = false) {
+    if (!allowReplay) this.revokeNative(id);
     // Keep ownership of historical data even after the reconnect token is revoked.
     const session = this.sessions.get(id);
     if (session) session.token = '';

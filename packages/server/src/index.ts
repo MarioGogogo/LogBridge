@@ -15,6 +15,8 @@ import type {
   RpcRequestPayload,
   RpcResponsePayload
 } from '@logbridge/protocol';
+import { NativeHistory } from './nativeHistory.js';
+import { readNative, receiveNative } from './nativeEvents.js';
 import { Pairing } from './pairing.js';
 import { HubStore } from './store.js';
 
@@ -109,6 +111,7 @@ export function startHubServer(options?: { port?: number; host?: string }) {
   const clientConns = new Map<string, ClientConnMeta>();
   const deviceRemoteAddr = new Map<string, string>();
   const pairing = new Pairing();
+  const nativeHistory = new NativeHistory();
   const dashboardSockets = new Map<WebSocket, string>();
   const pendingRpcs = new Map<string, PendingRpc>();
 
@@ -356,9 +359,72 @@ export function startHubServer(options?: { port?: number; host?: string }) {
       return;
     }
 
+    if (pathname === '/api/native/paired' && req.method === 'POST') {
+      const token = req.headers.authorization?.match(/^Bearer (np_[a-f0-9]{64})$/)?.[1] ?? '';
+      const grant = pairing.native(token);
+      if (!grant) return sendJson(res, 401, { ok: false });
+      const { status, event } = await readNative(req);
+      if (!event) return sendJson(res, status, { ok: false });
+      const device = store.getDevice(grant.id);
+      if (!device || pairing.native(token) !== grant) return sendJson(res, 401, { ok: false });
+      if (!grant.seen.has(event.eventId)) {
+        const d = event.details;
+        const error = ['JVM_UNCAUGHT', 'NATIVE_EXCEPTION', 'JS_FATAL'].includes(event.name);
+        const message = [event.replay === true ? '[补报]' : '', event.name,
+          [d?.module, d?.method].filter(Boolean).join('.'), d?.code ?? d?.outcome].filter(Boolean).join(' ');
+        const entry: LogEntry = {
+          id: 'native-' + event.eventId, clientId: grant.id, deviceName: device.deviceName,
+          platform: 'rn', ts: event.ts, category: 'native', level: error ? 'error' : 'info',
+          message, payload: { ...event, receivedAt: Date.now() },
+          stack: typeof d?.stack === 'string' ? d.stack : undefined,
+          traceId: typeof d?.traceId === 'string' ? d.traceId : undefined
+        };
+        grant.seen.add(event.eventId);
+        if (grant.seen.size > store.bufferCapacity) grant.seen.delete(grant.seen.values().next().value!);
+        broadcastToDashboards({ type: 'log:push', payload: { entries: store.appendLogs([entry]) } });
+      }
+      return sendJson(res, 200, { ok: true, ack: event.eventId });
+    }
+
+    if (pathname === '/api/native/events' && req.method === 'GET') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      const dir = process.env.LOGBRIDGE_NATIVE_DIR;
+      const key = process.env.LOGBRIDGE_NATIVE_READ_TOKEN;
+      if (!dir || !key || !/^[a-zA-Z0-9_-]{16,128}$/.test(key) || key === process.env.LOGBRIDGE_NATIVE_TOKEN) {
+        return sendJson(res, 503, { error: '请设置报告目录和独立的原生报告读取令牌' });
+      }
+      if (req.headers.authorization !== 'Bearer ' + key) {
+        return sendJson(res, 401, { error: '读取令牌无效' });
+      }
+      try {
+        const page = await nativeHistory.page(dir, urlObj.searchParams.get('before'), urlObj.searchParams.get('latest'));
+        return sendJson(res, 200, page);
+      } catch {
+        return sendJson(res, 503, { error: '原生报告目录读取失败' });
+      }
+    }
+
     const owner = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
     const visible = (id: string) => pairing.visible(id, owner);
     const view = pathname.startsWith('/api/') && req.method === 'GET' ? store.view(visible) : store;
+    if (pathname === '/api/native/paired' && req.method === 'GET') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!owner) return sendJson(res, 401, { error: '缺少配对会话' });
+      const ids = new Set(pairing.ownedIds(owner));
+      const target = urlObj.searchParams.get('clientId');
+      const rows = view.getAllLogs().filter(row => ids.has(row.clientId) && (!target || target === row.clientId)
+        && row.category === 'native' && row.id.startsWith('native-')).reverse();
+      const before = urlObj.searchParams.get('before');
+      const start = before ? rows.findIndex(row => row.id === 'native-' + before) + 1 : 0;
+      const page = rows.slice(start, start + 60);
+      return sendJson(res, 200, { events: page.map(row => row.payload),
+        next: rows.length > start + 60 ? page.at(-1)?.id.slice(7) : null });
+    }
+    if (pathname === '/api/native/events' && req.method === 'POST') {
+      const result = await receiveNative(req, process.env.LOGBRIDGE_NATIVE_DIR, process.env.LOGBRIDGE_NATIVE_TOKEN);
+      return sendJson(res, result.status, { ok: result.status === 200, ack: result.ack });
+    }
+
     // REST APIs
     if (pathname === '/api/health' && req.method === 'GET') {
       return sendJson(res, 200, { ok: true, port, lanIps, stats: view.getStats() });
@@ -375,7 +441,10 @@ export function startHubServer(options?: { port?: number; host?: string }) {
     }
 
     if (pathname === '/api/logs/export' && req.method === 'GET') {
-      const payload = JSON.stringify(view.getAllLogs(), null, 2);
+      const trace = urlObj.searchParams.get('traceId');
+      const logs = view.getAllLogs();
+      const payload = JSON.stringify(trace ? logs.filter(row => row.traceId === trace) : logs, null, 2);
+      res.setHeader('Cache-Control', 'private, no-store');
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Disposition': `attachment; filename="logbridge-export-${Date.now()}.json"`,
@@ -394,6 +463,7 @@ export function startHubServer(options?: { port?: number; host?: string }) {
     if (pathname === '/api/devices/offline' && req.method === 'DELETE') {
       const removedIds = store.clearOfflineDevices(visible);
       for (const id of removedIds) {
+        pairing.revoke(id);
         deviceRemoteAddr.delete(id);
       }
       broadcastDevicesSync();
@@ -663,7 +733,8 @@ export function startHubServer(options?: { port?: number; host?: string }) {
             ws.send(
               JSON.stringify({
                 type: 'hub:welcome',
-                payload: { clientId: boundClientId, serverTime: Date.now(), pairingToken }
+                payload: { clientId: boundClientId, serverTime: Date.now(), pairingToken,
+                  nativeGrant: pairingToken && devicePayload.platform === 'rn' ? pairing.issueNative(boundClientId) : undefined }
               } satisfies HubToClientMessage)
             );
             broadcastDevicesSync();
@@ -691,7 +762,7 @@ export function startHubServer(options?: { port?: number; host?: string }) {
           return;
         }
         if (msg.type === 'log:batch') {
-          const appended = store.appendLogs(msg.payload.entries.filter(entry => entry.clientId === boundClientId));
+          const appended = store.appendLogs(msg.payload.entries.filter(entry => entry.clientId === boundClientId && entry.category !== 'native'));
           if (appended.length > 0) {
             broadcastToDashboards({
               type: 'log:push',
@@ -716,7 +787,7 @@ export function startHubServer(options?: { port?: number; host?: string }) {
         clientConns.delete(boundClientId);
         if (!pairing.visible(boundClientId)) {
           setTimeout(() => {
-            if (!clientConns.has(boundClientId)) pairing.revoke(boundClientId);
+            if (!clientConns.has(boundClientId)) pairing.revoke(boundClientId, true);
           }, 30000).unref();
         }
         const dev = store.markDeviceOffline(boundClientId);

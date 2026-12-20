@@ -2,7 +2,7 @@ export type PlatformType = 'webview' | 'uniapp' | 'rn' | 'backend' | 'other';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
-export type LogCategory = 'console' | 'network' | 'bridge' | 'error' | 'backend' | 'rpc';
+export type LogCategory = 'native' | 'console' | 'network' | 'bridge' | 'error' | 'backend' | 'rpc';
 
 export interface RpcParamSchema {
   key: string;
@@ -149,6 +149,7 @@ export type HubToClientMessage =
         clientId: string;
         serverTime: number;
         pairingToken?: string;
+        nativeGrant?: { token: string; ttlMs: number };
       };
     }
   | {
@@ -230,3 +231,29 @@ export type DashboardToHubMessage =
       type: 'ping';
       ts: number;
     };
+
+/** Native reports may also be delivered as scoped log entries. */
+export interface NativeReport {
+  schemaVersion: 1;
+  eventId: string;
+  sessionId: string;
+  bundleRunId?: string;
+  platform: 'rn';
+  os: 'android' | 'ios';
+  name: string;
+  ts: number;
+  receivedAt: number;
+  replay?: boolean;
+  app?: { version?: string; build?: string };
+  bundle?: { source?: string; version?: string };
+  details?: {
+    module?: string;
+    method?: string;
+    code?: string | number;
+    threadId?: number;
+    traceId?: string;
+    stack?: string;
+    outcome?: string;
+    reason?: string;
+  };
+}

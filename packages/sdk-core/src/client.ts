@@ -53,6 +53,7 @@ export interface LogBridgeClientOptions {
   /** Wait for a matching hub:welcome before sending logs, accepting RPC or reporting connected. */
   waitForWelcome?: boolean;
   /** Opt into pairing. The code lifetime is in seconds. */
+  onNativeGrant?: (token: string, ttlMs: number) => void;
   onPairingCode?: (code: string, ttl: number) => void;
   /** Transport ready, waiting to reconnect, or permanently stopped. */
   onConnectionChange?: (state: 'connected' | 'connecting' | 'stopped') => void;
@@ -299,7 +300,8 @@ export class LogBridgeClient {
     const level: LogLevel = isErr ? 'error' : isSlow ? 'warn' : 'info';
     const statusLabel = network.error ? `ERR: ${network.error}` : `${network.status ?? 0}`;
     const durationLabel = network.durationMs !== undefined ? ` (${network.durationMs}ms)` : '';
-    this.log(level, `${network.method.toUpperCase()} ${network.url} ${statusLabel}${durationLabel}`, {
+    const label = network.rpcMethod ? `${network.url} [${network.rpcMethod}]` : network.url;
+    this.log(level, `${network.method.toUpperCase()} ${label} ${statusLabel}${durationLabel}`, {
       category: 'network',
       payload: network,
       traceId
@@ -464,6 +466,10 @@ export class LogBridgeClient {
       if (msg.type === 'hub:welcome' && msg.payload?.clientId === this.clientId) {
         if (this.options.onPairingCode && !msg.payload.pairingToken) return;
         this.pairingToken = msg.payload.pairingToken;
+        const grant = msg.payload.nativeGrant;
+        if (this.options.onPairingCode && this.pairingToken && grant) {
+          try { this.options.onNativeGrant?.(grant.token, grant.ttlMs); } catch { /* Optional native SDK */ }
+        }
         this.markConnected();
         this.syncMethodsToHub();
       }
