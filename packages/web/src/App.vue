@@ -4,13 +4,14 @@ import type { ClientDeviceInfo, LogEntry, PlatformType } from '@logbridge/protoc
 import PlatformIcon from './components/PlatformIcon.vue';
 import { platformInfo, sourcePlatforms } from './platform';
 import { useLogBridgeHub } from './composables/useLogBridgeHub';
+import NativeReports from './components/NativeReports.vue';
 import RpcPanel from './components/RpcPanel.vue';
 import LogDetailCard from './components/LogDetailCard.vue';
 
-type NavTab = 'logs' | 'network' | 'bridge' | 'backend' | 'rpc';
+type NavTab = 'logs' | 'network' | 'bridge' | 'native' | 'backend' | 'rpc';
 
 const {
-  claim, pairing, pairedId, pairError,
+  fetchTrace, traceHistory, owner, claim, pairing, pairedId, pairError,
   wsConnected,
   devices,
   logs,
@@ -64,6 +65,7 @@ const menuLabels: Record<NavTab, string> = {
   logs: '实时日志查询',
   network: '网络请求抓包',
   bridge: 'JSBridge 追踪',
+  native: '原生异常',
   backend: '后端服务日志',
   rpc: 'RPC 调用审计'
 };
@@ -95,9 +97,15 @@ const primaryLanWs = computed(() => {
   return `ws://${ip}:${serverInfo.value.port}/ws`;
 });
 
+watch(activeTraceId, id => { void fetchTrace(id); });
 const filteredLogs = computed(() => {
   const kw = filterKeyword.value.trim().toLowerCase();
-  return logs.value.filter((item) => {
+  let rows = logs.value;
+  if (activeTraceId.value && traceHistory.value.length) {
+    const known = new Set(rows.map(row => row.id));
+    rows = [...rows, ...traceHistory.value.filter(row => !known.has(row.id))];
+  }
+  return rows.filter((item) => {
     if (activeMenu.value === 'network' && item.category !== 'network') return false;
     if (activeMenu.value === 'bridge' && item.category !== 'bridge') return false;
     if (activeMenu.value === 'backend' && item.category !== 'backend') return false;
@@ -107,11 +115,11 @@ const filteredLogs = computed(() => {
     if (filterClientId.value && item.clientId !== filterClientId.value) return false;
     if (filterLevel.value && item.level !== filterLevel.value) return false;
     if (kw) {
-      const hay = `${item.message} ${item.deviceName} ${item.traceId || ''} ${item.category}`.toLowerCase();
+      const hay = `${item.message} ${item.deviceName} ${item.traceId || ''} ${item.category} ${item.category === 'native' ? item.stack || '' : ''}`.toLowerCase();
       if (!hay.includes(kw)) return false;
     }
     return true;
-  });
+  }).sort((a, b) => activeTraceId.value ? a.ts - b.ts : b.ts - a.ts);
 });
 
 const totalPages = computed(() => Math.max(1, Math.ceil(filteredLogs.value.length / pageSize.value)));
@@ -184,7 +192,8 @@ function handleInvokeRpc(payload: { clientId: string; method: string; params: un
 
 function trackTrace(traceId: string) {
   activeMenu.value = 'logs';
-  filterTarget.value = null;
+  filterKeyword.value = '';
+  filterLevel.value = '';
   activeTraceId.value = traceId;
 }
 
@@ -225,6 +234,7 @@ function levelTag(entry: LogEntry) {
 
 function categoryLabel(cat: string): string {
   const map: Record<string, string> = {
+    native: '原生监控',
     console: 'Console',
     network: '网络请求',
     bridge: 'JSBridge',
@@ -254,7 +264,7 @@ function categoryLabel(cat: string): string {
         <nav class="py-2 text-[13px] text-[#374151]">
           <div class="px-4 py-1.5 text-[11px] font-medium text-[#9ca3af] tracking-wider">监控中心</div>
           <button
-            v-for="tab in (['logs', 'network', 'bridge', 'backend', 'rpc'] as NavTab[])"
+            v-for="tab in (['logs', 'network', 'bridge', 'native', 'backend', 'rpc'] as NavTab[])"
             :key="tab"
             type="button"
             @click="switchMenu(tab)"
@@ -452,7 +462,7 @@ function categoryLabel(cat: string): string {
       <!-- 经典多页签栏 -->
       <div class="h-[36px] bg-white border-b border-[#e5e7eb] px-5 flex items-center gap-2 text-[12px] shrink-0">
         <button
-          v-for="tab in (['logs', 'network', 'bridge', 'backend', 'rpc'] as NavTab[])"
+          v-for="tab in (['logs', 'network', 'bridge', 'native', 'backend', 'rpc'] as NavTab[])"
           :key="tab"
           type="button"
           @click="switchMenu(tab)"
@@ -469,7 +479,9 @@ function categoryLabel(cat: string): string {
       </div>
 
       <!-- 主内容画布 -->
-      <main class="p-4 flex-1 flex gap-4 min-w-0 min-h-0 overflow-hidden">
+      <NativeReports v-if="activeMenu === 'native'" :key="filterClientId" :owner="owner"
+        :client-id="filterClientId" @trace="trackTrace" />
+      <main v-else class="p-4 flex-1 flex gap-4 min-w-0 min-h-0 overflow-hidden">
         <!-- 左侧主工作区 -->
         <div class="flex-1 flex flex-col gap-3.5 min-w-0 min-h-0 overflow-hidden">
           <!-- 1. 顶部 4 张核心统计卡片 -->
@@ -526,7 +538,7 @@ function categoryLabel(cat: string): string {
                 </span>
                 <span class="text-[12px] text-[#6b7280]">条</span>
               </div>
-              <div class="mt-1 text-[11px] text-[#9ca3af]">包含前端运行报错与接口异常</div>
+              <div class="mt-1 text-[11px] text-[#9ca3af]">包含原生、JS 及接口异常</div>
             </div>
 
             <div class="ant-card p-3.5">

@@ -153,6 +153,7 @@ export function useLogBridgeHub() {
     }
 
     if (msg.type === 'logs:cleared') {
+      void fetchTrace('');
       const keep = new Set(msg.payload.keepClientIds);
       logs.value = logs.value.filter(entry => keep.has(entry.clientId));
       stats.value = msg.payload.stats;
@@ -194,6 +195,22 @@ export function useLogBridgeHub() {
     await fetch('/api/devices/offline', { method: 'DELETE', headers });
   }
 
+  let traceGeneration = 0;
+  const traceHistory = ref<LogEntry[]>([]);
+  async function fetchTrace(traceId: string) {
+    const generation = ++traceGeneration;
+    traceHistory.value = [];
+    if (!traceId) return;
+    try {
+      const response = await fetch('/api/logs/export?traceId=' + encodeURIComponent(traceId), { headers, cache: 'no-store' });
+      if (!response.ok) return;
+      const data: LogEntry[] = await response.json();
+      if (generation === traceGeneration) traceHistory.value = data.filter(row => row.traceId === traceId);
+    } catch {
+      // The WebSocket cache remains usable when the history request is offline.
+    }
+  }
+
   async function exportLogs() {
     const response = await fetch('/api/logs/export', { headers });
     if (!response.ok) return;
@@ -216,7 +233,7 @@ export function useLogBridgeHub() {
   });
 
   return {
-    claim, pairing, pairedId, pairError,
+    fetchTrace, traceHistory, owner, claim, pairing, pairedId, pairError,
     wsConnected,
     devices,
     logs,
