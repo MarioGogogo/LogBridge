@@ -1,0 +1,7 @@
+# clone 后先执行一次 `mise install`，之后 cd 进本目录自动生效。
+
+[tools]
+# package.json 的 engines 要求 node >= 20，与本机此前 nvm 使用的版本保持一致
+node = "22.21.1"
+# pnpm-lock.yaml 为 lockfileVersion 9.0；原先的 pnpm 装在 nvm 的 node 目录下，随 nvm 移除会一并失效
+pnpm = "12.30.1"
