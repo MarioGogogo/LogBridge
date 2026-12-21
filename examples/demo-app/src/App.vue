@@ -1,25 +1,177 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, getCurrentInstance, onMounted, ref, watch } from 'vue';
 import type { LogBridgeClient } from '@logbridge/sdk-web';
-import { useDiagnostics } from './diagnostics';
+import { fixedHubHttp, useDiagnostics } from './diagnostics';
 import { errorCases } from './errorCases';
+import { createTraceId } from './vendor/logbridge-web';
 
 const token = ref((import.meta.env.DEV && localStorage.getItem('demo_token')) || 'jwt_init_2026');
-const currentRoute = ref('/pages/order/confirm');
 const toastMsg = ref('');
 const lastActionLog = ref('等待操作…');
-const { dialog, address, error, state, client, hubHttp, connect, stop, manual, code, remaining, openDiagnosis, switchMode } = useDiagnostics(registerMethods, (message) => {
+const { dialog, address, error, state, client, hubHttp, connect, stop, openDiagnosis } = useDiagnostics(registerMethods, (message) => {
   lastActionLog.value = message;
   showToast(message);
 });
 const connected = computed(() => state.value === 'connected');
 watch(connected, (online) => {
-  if (online) console.info('WebView Demo 初始化完成', { userId: 1024, route: currentRoute.value });
+  if (online) {
+    console.info('WebView Demo 初始化完成', { userId: 1024, route: currentRoute.value });
+    bizLog('info', `LogBridge 已接入，当前购物进度：${stepTitle[step.value] || currentRoute.value}`, { step: step.value });
+  }
 });
 const addressInput = ref<HTMLInputElement>();
 const secure = location.protocol === 'https:';
 const checkoutState = ref<'idle' | 'loading' | 'failed'>('idle');
 
+// ---- 购物流程链路 ----
+type Step = 'list' | 'detail' | 'cart' | 'confirm' | 'pay' | 'loading-pay' | 'done';
+const routes: Record<Step, string> = {
+  list: '/pages/home/index',
+  detail: '/pages/goods/detail',
+  cart: '/pages/cart/index',
+  confirm: '/pages/order/confirm',
+  pay: '/pages/pay/index',
+  'loading-pay': '/pages/pay/index',
+  done: '/pages/pay/result'
+};
+const goods = [
+  { id: 'sku_1001', name: '无线降噪耳机 Pro', price: 199 },
+  { id: 'sku_1002', name: '智能手表 S7', price: 1299 },
+  { id: 'sku_1003', name: '便携充电宝 2万毫安', price: 89 }
+];
+const step = ref<Step>('list');
+const currentGoods = ref(goods[0]);
+const cart = ref<Array<{ id: string; name: string; price: number; qty: number }>>([]);
+const flowTraceId = ref('');
+const cartTotal = computed(() => cart.value.reduce((sum, item) => sum + item.price * item.qty, 0));
+const currentRoute = computed(() => routes[step.value]);
+// 宿主 App 的 WebView 里由 RN 注入采集器接管捕获，页面不再自连 Hub，与 foxhis.com 业务页一致。
+const inRNWebView = Boolean((window as { ReactNativeWebView?: unknown }).ReactNativeWebView);
+
+function bizLog(level: 'info' | 'warn' | 'error', message: string, payload?: Record<string, unknown>) {
+  if (client.value) {
+    client.value.log(level, message, {
+      category: 'console',
+      traceId: flowTraceId.value,
+      payload: { route: currentRoute.value, ...payload }
+    });
+    return;
+  }
+  // 未接入 SDK 时降级为 console 输出，仍会被 RN 注入采集器（或浏览器控制台）捕获。
+  const consoleFn = level === 'error' ? console.error : level === 'warn' ? console.warn : console.info;
+  consoleFn(`[购物流程] ${message} ${JSON.stringify({ traceId: flowTraceId.value, route: currentRoute.value, ...payload })}`);
+}
+
+function startFlow() {
+  flowTraceId.value = createTraceId();
+  step.value = 'list';
+  cart.value = [];
+  bizLog('info', '购物流程开始，进入商品列表', { flowTraceId: flowTraceId.value });
+}
+
+function openGoods(item: (typeof goods)[number]) {
+  currentGoods.value = item;
+  step.value = 'detail';
+  console.log('浏览商品详情', { skuId: item.id, price: item.price });
+  bizLog('info', `浏览商品 ${item.name}`, { skuId: item.id, price: item.price });
+}
+
+function addToCart(buyNow = false) {
+  const item = currentGoods.value;
+  const existed = cart.value.find(entry => entry.id === item.id);
+  if (existed) existed.qty += 1;
+  else cart.value.push({ id: item.id, name: item.name, price: item.price, qty: 1 });
+  console.info('加入购物车', { skuId: item.id, qty: existed ? existed.qty + 1 : 1 });
+  bizLog('info', `加入购物车 ${item.name} x1`, { skuId: item.id, cartSize: cart.value.length });
+  step.value = buyNow ? 'confirm' : 'cart';
+}
+
+function changeQty(item: { id: string; qty: number }, delta: number) {
+  item.qty += delta;
+  if (item.qty <= 0) cart.value = cart.value.filter(entry => entry.id !== item.id);
+  console.log('购物车数量调整', { skuId: item.id, qty: Math.max(0, item.qty) });
+}
+
+function goConfirm() {
+  if (!cart.value.length) {
+    console.warn('空购物车去结算被拦截', { cartSize: 0 });
+    showToast('购物车是空的，先去逛逛吧');
+    return;
+  }
+  step.value = 'confirm';
+  console.warn('商品库存低于预警阈值', { skuId: cart.value[0].id, remain: 3 });
+  bizLog('info', '进入订单确认页', { amount: cartTotal.value, itemCount: cart.value.length });
+}
+
+async function submitOrder() {
+  const hub = hubHttp.value || fixedHubHttp;
+  console.log('提交订单', { amount: cartTotal.value, itemCount: cart.value.length });
+  bizLog('info', '提交订单 POST /orders/create', { amount: cartTotal.value });
+  try {
+    const res = await fetch(`${hub}/demo-backend/orders/create`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token.value}`,
+        'x-trace-id': flowTraceId.value
+      },
+      body: JSON.stringify({
+        itemId: cart.value[0]?.id ?? 'sku_1001',
+        qty: cart.value.reduce((sum, item) => sum + item.qty, 0)
+      })
+    });
+    const data = await res.json();
+    bizLog('info', `下单成功 ${data.data?.orderId}，后端日志已按同一 TraceId 串联`, {
+      orderId: data.data?.orderId,
+      amount: data.data?.amount,
+      backendTraceId: data.data?.traceId
+    });
+    step.value = 'pay';
+  } catch (err) {
+    bizLog('error', '下单请求失败', { reason: err instanceof Error ? err.message : String(err) });
+    showToast('下单失败，请重试');
+  }
+}
+
+function payOrder() {
+  step.value = 'loading-pay';
+  bizLog('info', '发起支付', { amount: cartTotal.value });
+  window.setTimeout(() => {
+    bizLog('info', '支付成功，交易关闭', { amount: cartTotal.value });
+    step.value = 'done';
+    showToast('支付成功');
+    void fetchCharity();
+  }, 800);
+}
+
+// ---- 公益接口：支付成功后请求「一言」公益语录 ----
+const charity = ref<{ hitokoto: string; from: string; from_who?: string }>();
+const charityLoading = ref(false);
+
+async function fetchCharity() {
+  const url = 'https://v1.hitokoto.cn/?c=d&encode=json';
+  charityLoading.value = true;
+  console.info('[公益请求] GET ' + url + ' 请求参数: { 分类: 文学 }');
+  bizLog('info', '支付成功后发起公益语录请求 GET v1.hitokoto.cn', { api: 'hitokoto' });
+  try {
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    const data = await res.json();
+    charity.value = data;
+    console.info('[公益请求] 返回数据 ' + res.status + ' ' + JSON.stringify(data));
+    bizLog('info', `公益语录返回：${data.hitokoto}`, {
+      status: res.status,
+      from: data.from,
+      author: data.from_who
+    });
+  } catch (err) {
+    console.error('[公益请求] 失败 ' + (err instanceof Error ? err.message : String(err)));
+    bizLog('error', '公益语录请求失败', { reason: err instanceof Error ? err.message : String(err) });
+  } finally {
+    charityLoading.value = false;
+  }
+}
+
+// ---- 远程诊断 / RPC ----
 function clearAddress() {
   address.value = '';
   error.value = '';
@@ -27,7 +179,6 @@ function clearAddress() {
 }
 
 function closeDiagnosis() {
-  if (!connected.value) stop();
   error.value = '';
   dialog.value?.close();
 }
@@ -86,13 +237,49 @@ const rawNativeBridge = {
   }
 };
 
-const nativeBridge = computed(() => client.value?.traceObject(rawNativeBridge, 'NativeBridge') ?? rawNativeBridge);
+// 无 SDK 时（宿主 App 采集模式）用 console 本地追踪：入参、结果、耗时都会被宿主采集器捕获。
+function localTraceBridge<T extends Record<string, (...args: never[]) => unknown>>(target: T): T {
+  const traced = {} as T;
+  for (const [method, fn] of Object.entries(target)) {
+    traced[method as keyof T] = ((...args: unknown[]) => {
+      const started = Date.now();
+      console.info(`[JSBridge] ${method} 入参 ${JSON.stringify(args)}`);
+      const result = fn(...(args as never[]));
+      if (result instanceof Promise) {
+        return result.then((value) => {
+          console.info(`[JSBridge] ${method} 返回 ${JSON.stringify(value)} (${Date.now() - started}ms)`);
+          return value;
+        }, (err: unknown) => {
+          console.error(`[JSBridge] ${method} 失败 (${Date.now() - started}ms)`, err);
+          throw err;
+        });
+      }
+      console.info(`[JSBridge] ${method} 返回 ${JSON.stringify(result)} (${Date.now() - started}ms)`);
+      return result;
+    }) as unknown as T[keyof T];
+  }
+  return traced;
+}
+
+const nativeBridge = computed(() => client.value?.traceObject(rawNativeBridge, 'NativeBridge') ?? localTraceBridge(rawNativeBridge));
 
 onMounted(() => {
   if (import.meta.env.DEV) {
     localStorage.setItem('demo_token', token.value);
     localStorage.setItem('app_env', 'local-dev');
   }
+  if (inRNWebView) {
+    // 宿主采集器只能看到 window error / console；生产版 Vue 会静默吞掉组件错误，
+    // 在这里把组件错误转成 console.error 交给宿主上报。
+    const app = getCurrentInstance()!.appContext.app;
+    app.config.errorHandler = (err, _instance, info) => {
+      const detail = err instanceof Error ? err.stack || err.message : String(err);
+      console.error(`[Vue Error] ${info} ${detail}`);
+    };
+  } else {
+    connect();
+  }
+  startFlow();
 });
 
 function registerMethods(logbridge: LogBridgeClient) {
@@ -174,30 +361,23 @@ async function callNativeBridge() {
   showToast(`原生定位：${loc.city}`);
 }
 
-async function requestCreateOrder() {
-  if (!hubHttp.value) return openDiagnosis();
-  const res = await fetch(`${hubHttp.value}/demo-backend/orders/create`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token.value}`
-    },
-    body: JSON.stringify({ itemId: 'sku_1001', qty: 2 })
-  });
-  const data = await res.json();
-  lastActionLog.value = `下单成功: ${data.data?.orderId} (TraceId: ${data.data?.traceId})`;
-  showToast(`订单创建成功 ${data.data?.orderId}`);
-}
-
 async function requestAuthError() {
-  if (!hubHttp.value) return openDiagnosis();
-  const res = await fetch(`${hubHttp.value}/demo-backend/auth/error`, {
-    headers: { Authorization: `Bearer ${token.value}` }
+  const res = await fetch(`${hubHttp.value || fixedHubHttp}/demo-backend/auth/error`, {
+    headers: { Authorization: `Bearer ${token.value}`, 'x-trace-id': flowTraceId.value }
   });
   const data = await res.json();
   lastActionLog.value = `模拟 401 报错 (TraceId: ${data.traceId})`;
   showToast('模拟接口 401 鉴权失败');
 }
+
+const stepTitle: Record<string, string> = {
+  list: '商品列表',
+  detail: '商品详情',
+  cart: '购物车',
+  confirm: '确认订单',
+  pay: '收银台',
+  done: '支付结果'
+};
 </script>
 
 <template>
@@ -214,7 +394,7 @@ async function requestAuthError() {
       <!-- 模拟手机顶栏 -->
       <div class="bg-[#1677ff] text-white px-4 py-3.5">
         <div class="flex items-center justify-between">
-          <div class="font-semibold text-[15px]">Vue WebView 模拟客户端</div>
+          <div class="font-semibold text-[15px]">智慧商城 · 购物 Demo</div>
           <button
             type="button"
             aria-haspopup="dialog"
@@ -223,12 +403,12 @@ async function requestAuthError() {
             @click="openDiagnosis()"
           >
             <span class="size-2 rounded-full" :class="connected ? 'bg-emerald-300' : state === 'connecting' ? 'bg-amber-300 animate-pulse' : 'bg-white/70'"></span>
-            {{ connected ? 'LogBridge 已接入' : code ? '等待配对' : state === 'connecting' ? '连接中…' : '远程诊断' }}
+            {{ connected ? 'LogBridge 已接入' : state === 'connecting' ? '连接中…' : '远程诊断' }}
             <span aria-hidden="true">›</span>
           </button>
         </div>
         <div class="text-[11.5px] text-white/80 mt-1">
-          用于验证实时日志、前后端 TraceId 联动与远程 RPC 调用
+          购物全链路日志上报验证：浏览 → 加购 → 下单 → 支付，含异常注入
         </div>
       </div>
 
@@ -242,24 +422,10 @@ async function requestAuthError() {
           <div>
             <h2 id="diagnosis-title" class="text-lg font-semibold">远程诊断</h2>
             <p class="mt-1 text-xs leading-5 text-slate-500">
-              {{ connected ? 'LogBridge 已接入。结束诊断后将停止上报日志和接收远程调用。' : '仅连接可信的 LogBridge。接入后将上报日志和请求详情，并允许对方调用 Demo 方法。' }}
+              {{ connected ? 'LogBridge 已接入。断开后将停止上报日志和接收远程调用。' : '免配对接入：连上 Hub 后日志自动上报，并出现在监控台设备列表。' }}
             </p>
           </div>
-          <div v-if="!connected" class="flex rounded-lg bg-slate-100 p-1 text-xs">
-            <button v-for="(label, i) in ['配对码连接', '手动连接']" :key="label" type="button"
-              class="flex-1 rounded-md py-2 cursor-pointer" :aria-pressed="manual === Boolean(i)"
-              :class="manual === Boolean(i) ? 'bg-white text-blue-600 font-medium shadow-sm' : 'text-slate-500'"
-              @click="manual !== Boolean(i) && switchMode()">{{ label }}</button>
-          </div>
-          <div v-if="!manual && !connected" class="text-center space-y-3">
-            <p class="text-slate-600">在监控台点击「添加设备」，输入配对码</p>
-            <div class="flex justify-center gap-2 font-mono text-3xl font-semibold text-blue-600" role="status">
-              <span v-for="(digit, i) in (code || '····')" :key="i" class="grid place-items-center w-12 h-15 rounded-xl bg-blue-50 border border-blue-100">{{ digit }}</span>
-            </div>
-            <p v-if="error" role="alert" class="text-xs text-red-600">{{ error }}</p>
-            <p v-else class="text-xs text-slate-500">{{ code ? '等待配对 · ' + remaining + ' 秒后过期' : '正在连接 Hub…' }}</p>
-          </div>
-          <div v-if="manual">
+          <div>
             <label for="hub-address" class="block mb-1.5 font-medium">Hub 地址</label>
             <div class="relative">
               <input
@@ -273,7 +439,6 @@ async function requestAuthError() {
                 autocomplete="off"
                 autocapitalize="none"
                 spellcheck="false"
-                autofocus
                 @input="error = ''"
               />
               <button
@@ -292,7 +457,7 @@ async function requestAuthError() {
               </button>
             </div>
             <p v-if="error" role="alert" class="mt-2 text-xs text-red-600">{{ error }}</p>
-            <p v-else-if="state === 'connecting'" role="status" class="mt-2 text-xs text-blue-600">正在等待 Hub 确认…</p>
+            <p v-else-if="state === 'connecting'" role="status" class="mt-2 text-xs text-blue-600">正在连接 Hub…</p>
             <p v-else-if="!connected" class="mt-2 text-xs text-slate-500">
               {{ secure ? '当前页面使用 HTTPS，请填写 WSS 地址。' : '可粘贴监控台的 WS 接入地址，或输入 IP 和端口。' }}
             </p>
@@ -302,10 +467,8 @@ async function requestAuthError() {
               {{ connected ? '返回' : '取消' }}
             </button>
             <button v-if="connected" type="button" class="flex-1 rounded-lg bg-red-50 text-red-600 py-2.5 cursor-pointer" @click="disconnect">断开连接</button>
-            <button v-else-if="!manual" type="submit" :disabled="!code && !error"
-              class="flex-1 rounded-lg bg-blue-600 text-white py-2.5 cursor-pointer disabled:opacity-60">重新生成</button>
             <button v-else type="submit" :disabled="state === 'connecting'" class="flex-1 rounded-lg bg-blue-600 text-white py-2.5 cursor-pointer disabled:opacity-60">
-              {{ state === 'connecting' ? '连接中…' : '连接 LogBridge' }}
+              {{ state === 'connecting' ? '连接中…' : '重新连接' }}
             </button>
           </div>
         </form>
@@ -319,6 +482,10 @@ async function requestAuthError() {
             <span class="font-mono text-[#111827]">{{ currentRoute }}</span>
           </div>
           <div class="flex justify-between">
+            <span class="text-[#6b7280]">流程 TraceId：</span>
+            <span class="font-mono text-[#1677ff] font-medium">{{ flowTraceId || '—' }}</span>
+          </div>
+          <div class="flex justify-between">
             <span class="text-[#6b7280]">当前 Token：</span>
             <span class="font-mono text-[#1677ff] font-medium">{{ token }}</span>
           </div>
@@ -327,48 +494,103 @@ async function requestAuthError() {
           </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-2.5 pt-1">
-          <button
-            @click="emitConsoleLogs"
-            class="w-full py-2.5 px-3 rounded-lg border border-[#d9d9d9] bg-white hover:border-[#1677ff] hover:text-[#1677ff] font-medium cursor-pointer transition"
-          >
-            1. 发送 Console INFO / WARN 日志
-          </button>
+        <!-- 购物流程 -->
+        <section class="border border-[#e5e7eb] rounded-lg overflow-hidden">
+          <div class="bg-[#1677ff] text-white px-3 py-2 text-xs font-medium flex justify-between">
+            <span>{{ stepTitle[step] || '支付中…' }}</span>
+            <span class="font-mono">{{ currentRoute }}</span>
+          </div>
 
-          <button
-            @click="callNativeBridge"
-            class="w-full py-2.5 px-3 rounded-lg border border-[#d3adf7] bg-[#f9f0ff] text-[#722ed1] hover:bg-[#efdbff] font-medium cursor-pointer transition"
-          >
-            2. 调用原生 JSBridge (自动追踪)
-          </button>
-
-          <button
-            @click="requestCreateOrder"
-            class="w-full py-2.5 px-3 rounded-lg bg-[#1677ff] hover:bg-[#0958d9] text-white font-medium cursor-pointer transition shadow-sm"
-          >
-            3. 发起业务请求 POST /orders/create (串联后端日志)
-          </button>
-
-          <button
-            @click="requestAuthError"
-            class="w-full py-2.5 px-3 rounded-lg border border-[#ffccc7] bg-[#fff2f0] text-[#cf1322] hover:bg-[#ffccc7]/40 font-medium cursor-pointer transition"
-          >
-            4. 模拟 401 鉴权报错 (前后端异常联动)
-          </button>
-
-          <button
-            @click="emitErrorLog"
-            class="w-full py-2.5 px-3 rounded-lg border border-[#ffd591] bg-[#fff7e6] text-[#d46b08] hover:bg-[#ffe7ba] font-medium cursor-pointer transition"
-          >
-            5. 抛出前端 Console Error 堆栈
-          </button>
-        </div>
-
-        <section class="border-t border-[#eee] pt-3">
-          <h2 class="font-semibold">前端异常模拟</h2>
-          <p class="text-xs text-gray-500 mt-1 mb-2">在控制台筛选 ERROR，点击日志查看资源地址或堆栈。</p>
-          <div class="grid grid-cols-2 gap-2 text-xs">
+          <div v-if="step === 'list'" class="divide-y divide-[#f0f0f0]">
             <button
+              v-for="item in goods"
+              :key="item.id"
+              type="button"
+              class="w-full flex items-center justify-between px-3 py-3 text-left hover:bg-[#f8fafc] cursor-pointer"
+              @click="openGoods(item)"
+            >
+              <div>
+                <div class="text-[13px] font-medium">{{ item.name }}</div>
+                <div class="text-[11px] text-gray-400 font-mono">{{ item.id }}</div>
+              </div>
+              <div class="text-red-500 font-semibold">¥{{ item.price }}</div>
+            </button>
+          </div>
+
+          <div v-else-if="step === 'detail'" class="p-3 space-y-3">
+            <div class="text-lg font-semibold">{{ currentGoods.name }}</div>
+            <div class="text-red-500 text-xl font-bold">¥{{ currentGoods.price }}</div>
+            <div class="text-xs text-gray-500">模拟商品详情， skuId：{{ currentGoods.id }}</div>
+            <div class="flex gap-2">
+              <button type="button" class="flex-1 rounded-lg border border-[#1677ff] text-[#1677ff] py-2.5 text-sm cursor-pointer" @click="addToCart(false)">加入购物车</button>
+              <button type="button" class="flex-1 rounded-lg bg-[#1677ff] text-white py-2.5 text-sm cursor-pointer" @click="addToCart(true)">立即购买</button>
+            </div>
+          </div>
+
+          <div v-else-if="step === 'cart'" class="p-3 space-y-2">
+            <div v-if="!cart.length" class="text-xs text-gray-400 text-center py-6">购物车是空的</div>
+            <div v-for="item in cart" :key="item.id" class="flex items-center justify-between text-[13px]">
+              <div class="flex-1">{{ item.name }} <span class="text-gray-400">x{{ item.qty }}</span></div>
+              <div class="flex items-center gap-2">
+                <button type="button" class="size-7 rounded border border-gray-200 cursor-pointer" @click="changeQty(item, -1)">−</button>
+                <button type="button" class="size-7 rounded border border-gray-200 cursor-pointer" @click="changeQty(item, 1)">＋</button>
+              </div>
+            </div>
+            <button type="button" class="w-full rounded-lg bg-[#1677ff] text-white py-2.5 text-sm cursor-pointer" @click="goConfirm">去结算（¥{{ cartTotal }}）</button>
+          </div>
+
+          <div v-else-if="step === 'confirm'" class="p-3 space-y-2 text-[13px]">
+            <div v-for="item in cart" :key="item.id" class="flex justify-between">
+              <span>{{ item.name }} x{{ item.qty }}</span><span>¥{{ item.price * item.qty }}</span>
+            </div>
+            <div class="flex justify-between border-t border-[#f0f0f0] pt-2 font-semibold">
+              <span>合计</span><span class="text-red-500">¥{{ cartTotal }}</span>
+            </div>
+            <button type="button" class="w-full rounded-lg bg-red-500 text-white py-2.5 text-sm cursor-pointer" @click="submitOrder">提交订单（串联后端日志）</button>
+          </div>
+
+          <div v-else-if="step === 'pay'" class="p-6 space-y-3 text-center">
+            <div class="text-2xl font-bold text-red-500">¥{{ cartTotal }}</div>
+            <div class="text-xs text-gray-500">模拟收银台 · 支付方式：余额</div>
+            <button type="button" class="w-full rounded-lg bg-[#1677ff] text-white py-2.5 text-sm cursor-pointer" @click="payOrder">确认支付</button>
+          </div>
+
+          <div v-else-if="step === 'loading-pay'" class="p-6 text-center text-sm text-gray-500">支付处理中…</div>
+
+          <div v-else-if="step === 'done'" class="p-6 space-y-3 text-center">
+            <div class="text-3xl">✅</div>
+            <div class="text-sm font-medium">支付成功</div>
+            <div class="text-[11px] text-gray-400 font-mono break-all">流程 TraceId：{{ flowTraceId }}</div>
+            <div class="rounded-lg bg-[#f0fdf4] border border-[#bbf7d0] p-3 text-left space-y-1">
+              <div class="text-[11px] text-emerald-600 font-medium">🌱 公益语录 · v1.hitokoto.cn</div>
+              <div v-if="charityLoading" class="text-xs text-gray-400">请求中…</div>
+              <template v-else-if="charity">
+                <div class="text-[13px] text-slate-700 leading-relaxed">「{{ charity.hitokoto }}」</div>
+                <div class="text-[11px] text-gray-400">—— {{ charity.from_who || '佚名' }}《{{ charity.from }}》</div>
+              </template>
+              <div v-else class="text-xs text-gray-400">未获取到语录</div>
+              <button type="button" class="text-[11px] text-emerald-600 underline cursor-pointer" @click="fetchCharity">再抽一句</button>
+            </div>
+            <button type="button" class="w-full rounded-lg border border-[#1677ff] text-[#1677ff] py-2.5 text-sm cursor-pointer" @click="startFlow">再来一单（新 TraceId）</button>
+          </div>
+        </section>
+
+        <button
+          type="button"
+          class="w-full py-2 px-3 rounded-lg border border-[#d3adf7] bg-[#f9f0ff] text-[#722ed1] text-[13px] font-medium cursor-pointer"
+          @click="callNativeBridge"
+        >调用原生 JSBridge（自动追踪）</button>
+
+        <!-- 日志与异常模拟 -->
+        <section class="border-t border-[#eee] pt-3">
+          <h2 class="font-semibold text-[13px]">日志与异常模拟</h2>
+          <p class="text-xs text-gray-500 mt-1 mb-2">在监控台筛选 ERROR，点击日志查看资源地址或堆栈；购物链路日志按流程 TraceId 串联。</p>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <button type="button" class="rounded-lg border border-[#d9d9d9] py-2.5 hover:border-[#1677ff] hover:text-[#1677ff] cursor-pointer" @click="emitConsoleLogs">Console INFO / WARN</button>
+            <button type="button" class="rounded-lg border border-[#ffd591] bg-[#fff7e6] text-[#d46b08] py-2.5 hover:bg-[#ffe7ba] cursor-pointer" @click="emitErrorLog">Console ERROR 堆栈</button>
+            <button type="button" class="rounded-lg border border-[#ffccc7] bg-[#fff2f0] text-[#cf1322] py-2.5 hover:bg-[#ffccc7]/40 cursor-pointer" @click="requestAuthError">模拟 401 鉴权报错</button>
+            <button
+              type="button"
               class="rounded-lg border border-red-200 bg-red-50 text-red-700 py-2.5 hover:bg-red-100 cursor-pointer"
               :disabled="checkoutState === 'loading'"
               @click="loadCheckout"
@@ -376,6 +598,7 @@ async function requestAuthError() {
             <button
               v-for="scenario in errorCases"
               :key="scenario.label"
+              type="button"
               class="rounded-lg border border-gray-200 py-2.5 hover:border-red-300 hover:text-red-700 cursor-pointer"
               @click="triggerError(scenario)"
             >{{ scenario.label }}</button>
@@ -390,8 +613,9 @@ async function requestAuthError() {
         </section>
 
         <div class="pt-2 text-[11.5px] text-[#6b7280] leading-relaxed bg-[#fafafa] p-3 rounded-lg border border-[#f0f0f0]">
-          <template v-if="connected">在监控台「App 远程方法调用」中尝试调用 <span class="font-mono">app.showToast</span>。点击右上角接入状态可结束诊断。</template>
-          <template v-else>点击右上角「远程诊断」连接监控台。未接入时，日志只在本地显示。</template>
+          <template v-if="connected">页面加载后自动接入 LogBridge：Console、异常、网络请求与购物链路日志均已上报。可在监控台「App 远程方法调用」里调用 <span class="font-mono">app.showToast</span>。</template>
+          <template v-else-if="inRNWebView">宿主 App 已开启诊断时由原生侧采集本页 Console、异常与网络日志；监控台里随宿主 App 查看。</template>
+          <template v-else>正在连接 LogBridge Hub…连接后 Console、异常、网络与购物链路日志自动上报。</template>
         </div>
       </div>
     </div>

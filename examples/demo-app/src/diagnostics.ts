@@ -1,5 +1,6 @@
 import { getCurrentInstance, onBeforeUnmount, ref, shallowRef } from 'vue';
-import { createVueLogBridgePlugin, initWebLogBridge, type LogBridgeClient } from '@logbridge/sdk-web';
+import { createVueLogBridgePlugin, initWebLogBridge } from './vendor/logbridge-web';
+import type { LogBridgeClient } from '@logbridge/sdk-web';
 
 const secure = location.protocol === 'https:';
 const protocol = secure ? 'wss' : 'ws';
@@ -25,32 +26,27 @@ function parseEndpoint(input: string) {
   return url.href;
 }
 
+// 宿主 App 的 WebView 里由 RN 注入采集器接管，页面仍需直连 Hub 后端接口时用这个地址。
+export const fixedHubHttp = new URL(
+  (import.meta.env.VITE_LOGBRIDGE_URL || 'wss://logs.byteyou.top/ws').replace(/^ws/, 'http'),
+).origin;
+
 export function useDiagnostics(register: (client: LogBridgeClient) => void, notify: (message: string) => void) {
   const app = getCurrentInstance()!.appContext.app;
   const dialog = ref<HTMLDialogElement>();
-  const fixedHub = import.meta.env.VITE_LOGBRIDGE_URL || 'ws://localhost:9527/ws';
+  // WebView 里跑在手机上，默认连线上 Hub；本地调试用 VITE_LOGBRIDGE_URL 覆盖。
+  const fixedHub = import.meta.env.VITE_LOGBRIDGE_URL || 'wss://logs.byteyou.top/ws';
   const address = ref(fixedHub);
-  const manual = ref(false);
-  const code = ref('');
-  const remaining = ref(0);
-  let countdown: number | undefined;
-
-  function clearCode() {
-    window.clearInterval(countdown);
-    code.value = '';
-    remaining.value = 0;
-  }
 
   function openDiagnosis() {
     dialog.value?.showModal();
-    if (!client.value && !manual.value) connect();
+    if (!client.value) connect();
   }
 
   function switchMode() {
     stop();
     error.value = '';
-    manual.value = !manual.value;
-    if (!manual.value) connect();
+    connect();
   }
   const error = ref('');
   const state = ref<'idle' | 'connecting' | 'connected'>('idle');
@@ -60,7 +56,6 @@ export function useDiagnostics(register: (client: LogBridgeClient) => void, noti
   let restoreVue: (() => void) | undefined;
 
   function stop() {
-    clearCode();
     window.clearTimeout(timeout);
     const previous = client.value;
     client.value = undefined;
@@ -83,12 +78,12 @@ export function useDiagnostics(register: (client: LogBridgeClient) => void, noti
     error.value = '';
     let serverUrl: string;
     try {
-      serverUrl = parseEndpoint(manual.value ? address.value : fixedHub);
+      serverUrl = parseEndpoint(address.value || fixedHub);
     } catch (err) {
       error.value = (err as Error).message;
       return;
     }
-    if (manual.value) address.value = serverUrl;
+    address.value = serverUrl;
     state.value = 'connecting';
     const session = initWebLogBridge({
       serverUrl,
@@ -99,35 +94,21 @@ export function useDiagnostics(register: (client: LogBridgeClient) => void, noti
       allowEval: import.meta.env.DEV,
       registerBuiltins: import.meta.env.DEV,
       waitForWelcome: true,
-      onPairingCode: manual.value ? undefined : (value, ttl) => {
-        if (client.value !== session) return;
-        window.clearTimeout(timeout);
-        clearCode();
-        code.value = value;
-        remaining.value = ttl;
-        const deadline = Date.now() + ttl * 1000;
-        if (!dialog.value?.open) dialog.value?.showModal();
-        countdown = window.setInterval(() => {
-          remaining.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-          if (!remaining.value) fail('配对码已过期，请重新生成。');
-        }, 500);
-      },
+      // 不传 onPairingCode：免配对接入，连上 Hub 即上报日志并出现在监控台设备列表。
       onConnectionChange(status) {
         if (client.value !== session) return;
         if (status === 'connected') {
           window.clearTimeout(timeout);
           timeout = undefined;
-          clearCode();
           state.value = 'connected';
           hubHttp.value = new URL(serverUrl.replace(/^ws/, 'http')).origin;
-          dialog.value?.close();
+          error.value = '';
           notify('LogBridge 已接入');
-        } else if (status === 'connecting' && !manual.value && !code.value) {
+        } else if (status === 'connecting') {
           state.value = 'connecting';
           hubHttp.value = '';
-          timeout ??= window.setTimeout(() => fail('重连超时，请重新配对。'), 20000);
+          timeout ??= window.setTimeout(() => fail('连接超时，请检查 Hub 地址和网络。'), 20000);
         } else {
-          if (code.value && remaining.value <= 1) return fail('配对码已过期，请重新生成。');
           fail(state.value === 'connected' ? 'LogBridge 连接已断开' : '连接失败，请检查 Hub 地址和网络。');
         }
       }
@@ -144,5 +125,5 @@ export function useDiagnostics(register: (client: LogBridgeClient) => void, noti
   }
 
   onBeforeUnmount(stop);
-  return { dialog, address, error, state, client, hubHttp, connect, stop, manual, code, remaining, openDiagnosis, switchMode };
+  return { dialog, address, error, state, client, hubHttp, connect, stop, manual: ref(false), openDiagnosis, switchMode };
 }
