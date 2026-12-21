@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import type { LogEntry, NetworkPayload } from '@logbridge/protocol';
 import JsonViewer from './JsonViewer.vue';
 import PlatformIcon from './PlatformIcon.vue';
-import { platformInfo } from '../platform';
+import { logSourcePlatform, platformInfo, webViewOrigin } from '../platform';
 
 const props = defineProps<{
   entry: LogEntry | null;
@@ -235,11 +235,17 @@ function levelBadgeClass(level: string): string {
                 <div class="px-3 py-2 text-[#111827] font-medium break-all">{{ entry.deviceName }}</div>
               </div>
               <div class="flex">
-                <div class="w-[84px] shrink-0 px-3 py-2 bg-[#fafafa] text-[#6b7280]">端类型</div>
-                <div class="px-3 py-1.5 flex items-center gap-2 font-semibold" :class="platformInfo(entry.platform).color">
-                  <PlatformIcon :platform="entry.platform" class="size-6" />
-                  {{ platformInfo(entry.platform).label }}
+                <div class="w-[84px] shrink-0 px-3 py-2 bg-[#fafafa] text-[#6b7280]">日志来源</div>
+                <div class="px-3 py-1.5 flex items-center gap-2 font-semibold" :class="platformInfo(logSourcePlatform(entry)).color">
+                  <PlatformIcon :platform="logSourcePlatform(entry)" class="size-6" />
+                  {{ platformInfo(logSourcePlatform(entry)).label }}
                 </div>
+              </div>
+            </div>
+            <div v-if="webViewOrigin(entry)" class="flex border-b border-[#f0f0f0]">
+              <div class="w-[84px] shrink-0 px-3 py-2 bg-[#fafafa] text-[#6b7280]">H5 来源</div>
+              <div class="px-3 py-2 text-slate-700 break-all">
+                {{ webViewOrigin(entry) }} · {{ platformInfo(entry.platform).label }} 转发
               </div>
             </div>
             <div class="flex border-b border-[#f0f0f0]">

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import type { ClientDeviceInfo, LogEntry, PlatformType } from '@logbridge/protocol';
 import PlatformIcon from './components/PlatformIcon.vue';
-import { platformInfo, sourcePlatforms } from './platform';
+import { logSourcePlatform, platformInfo, sourcePlatforms, webViewOrigin } from './platform';
 import { useLogBridgeHub } from './composables/useLogBridgeHub';
 import NativeReports from './components/NativeReports.vue';
 import RpcPanel from './components/RpcPanel.vue';
@@ -111,11 +111,13 @@ const filteredLogs = computed(() => {
     if (activeMenu.value === 'backend' && item.category !== 'backend') return false;
     if (activeMenu.value === 'rpc' && item.category !== 'rpc') return false;
     if (activeTraceId.value && item.traceId !== activeTraceId.value) return false;
-    if (filterPlatform.value && item.platform !== filterPlatform.value) return false;
+    if (filterPlatform.value && logSourcePlatform(item) !== filterPlatform.value) return false;
     if (filterClientId.value && item.clientId !== filterClientId.value) return false;
     if (filterLevel.value && item.level !== filterLevel.value) return false;
     if (kw) {
-      const hay = `${item.message} ${item.deviceName} ${item.traceId || ''} ${item.category} ${item.category === 'native' ? item.stack || '' : ''}`.toLowerCase();
+      const origin = webViewOrigin(item);
+      const source = origin ? `H5 WebView ${origin}` : '';
+      const hay = `${item.message} ${item.deviceName} ${item.traceId || ''} ${item.category} ${source} ${item.category === 'native' ? item.stack || '' : ''}`.toLowerCase();
       if (!hay.includes(kw)) return false;
     }
     return true;
@@ -230,6 +232,12 @@ function levelTag(entry: LogEntry) {
     error: { label: 'ERROR', cls: 'bg-[#fff2f0] border-[#ffccc7] text-[#ff4d4f]' }
   };
   return map[entry.level] || map.info;
+}
+
+function logListMessage(entry: LogEntry): string {
+  if (entry.category !== 'console' && entry.category !== 'error') return entry.message;
+  const error = entry.message.match(/(?:^|\s)((?:[A-Z][\w$]*Error|Error|DOMException):[^\r\n]*)/);
+  return error?.[1] ?? entry.message;
 }
 
 function categoryLabel(cat: string): string {
@@ -685,12 +693,12 @@ function categoryLabel(cat: string): string {
                     <td class="py-2.5 px-3.5 mono text-[#6b7280] text-[12px] whitespace-nowrap">
                       {{ formatTime(item.ts) }}
                     </td>
-                    <td class="py-1.5 px-3" :title="`${item.deviceName} · ${item.clientId}`">
+                    <td class="py-1.5 px-3" :title="`${item.deviceName} · ${webViewOrigin(item) ?? item.clientId}`">
                       <div class="flex items-center gap-2 w-[150px]">
-                        <PlatformIcon :platform="item.platform" aria-hidden="true" class="size-6" />
+                        <PlatformIcon :platform="logSourcePlatform(item)" aria-hidden="true" class="size-6" />
                         <div class="min-w-0 leading-[16px]">
-                          <div class="text-[11px] font-semibold" :class="platformInfo(item.platform).color">
-                            {{ platformInfo(item.platform).label }}
+                          <div class="text-[11px] font-semibold" :class="platformInfo(logSourcePlatform(item)).color">
+                            {{ platformInfo(logSourcePlatform(item)).label }}
                           </div>
                           <div class="truncate font-medium text-slate-800">{{ item.deviceName }}</div>
                         </div>
@@ -711,7 +719,7 @@ function categoryLabel(cat: string): string {
                       class="py-2.5 px-3 mono text-[12px] text-[#1f2937] max-w-[380px] truncate"
                       :title="item.message"
                     >
-                      {{ item.message }}
+                      {{ logListMessage(item) }}
                     </td>
                     <td class="py-2.5 px-3 mono text-[12px] whitespace-nowrap" @click.stop>
                       <button
