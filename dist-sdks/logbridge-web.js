@@ -773,6 +773,9 @@ function initWebLogBridge(options) {
       window.removeEventListener("unhandledrejection", onRejection);
     });
   }
+  if (options.hookConsole !== false) {
+    hookConsole(client);
+  }
   if (options.hookNetwork !== false) {
     hookFetch(client);
     hookXhr(client);
@@ -864,6 +867,49 @@ function initWebLogBridge(options) {
     }
   }
   return client;
+}
+var CONSOLE_LEVELS = [
+  ["debug", "debug"],
+  ["log", "info"],
+  ["info", "info"],
+  ["warn", "warn"],
+  ["error", "error"]
+];
+var MAX_CONSOLE_LENGTH = 2048;
+function formatConsoleArg(arg) {
+  var _a;
+  if (typeof arg === "string") return arg;
+  if (arg instanceof Error) return arg.stack || `${arg.name}: ${arg.message}`;
+  if (typeof arg === "undefined") return "undefined";
+  try {
+    return (_a = JSON.stringify(arg)) != null ? _a : String(arg);
+  } catch (e) {
+    return String(arg);
+  }
+}
+function hookConsole(client) {
+  const wrapped = [];
+  for (const [method, level] of CONSOLE_LEVELS) {
+    const original = console[method];
+    if (typeof original !== "function") continue;
+    const wrapper = function(...args) {
+      try {
+        const text = args.slice(0, 8).map(formatConsoleArg).filter(Boolean).join(" ");
+        if (text) {
+          client.log(level, text.slice(0, MAX_CONSOLE_LENGTH), { category: "console" });
+        }
+      } catch (e) {
+      }
+      return original.apply(this, args);
+    };
+    console[method] = wrapper;
+    wrapped.push([method, wrapper, original]);
+  }
+  client.cleanups.push(() => {
+    for (const [method, wrapper, original] of wrapped) {
+      if (console[method] === wrapper) console[method] = original;
+    }
+  });
 }
 function hookFetch(client) {
   if (typeof window.fetch !== "function") return;

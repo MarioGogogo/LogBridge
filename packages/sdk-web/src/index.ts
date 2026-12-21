@@ -9,6 +9,7 @@ export interface WebLogBridgeOptions
   deviceName?: string;
   hookNetwork?: boolean;
   hookErrors?: boolean;
+  hookConsole?: boolean;
   registerBuiltins?: boolean;
   /** Allow executing JS expressions remotely (default false for safety) */
   allowEval?: boolean;
@@ -104,11 +105,18 @@ export function initWebLogBridge(options: WebLogBridgeOptions): LogBridgeClient 
     });
   }
 
-  // 2. Hook fetch & XHR
+  // 2. Hook console output
+  if (options.hookConsole !== false) {
+    hookConsole(client);
+  }
+
+  // 3. Hook fetch & XHR
   if (options.hookNetwork !== false) {
     hookFetch(client);
     hookXhr(client);
   }
+
+  // 4. Built-in RPC methods for WebView debugging
 
   // 3. Built-in RPC methods for WebView debugging
   if (options.registerBuiltins !== false) {
@@ -204,6 +212,53 @@ export function initWebLogBridge(options: WebLogBridgeOptions): LogBridgeClient 
   }
 
   return client;
+}
+
+const CONSOLE_LEVELS = [
+  ['debug', 'debug'],
+  ['log', 'info'],
+  ['info', 'info'],
+  ['warn', 'warn'],
+  ['error', 'error']
+] as const;
+
+const MAX_CONSOLE_LENGTH = 2048;
+
+function formatConsoleArg(arg: unknown): string {
+  if (typeof arg === 'string') return arg;
+  if (arg instanceof Error) return arg.stack || `${arg.name}: ${arg.message}`;
+  if (typeof arg === 'undefined') return 'undefined';
+  try {
+    return JSON.stringify(arg) ?? String(arg);
+  } catch {
+    return String(arg);
+  }
+}
+
+function hookConsole(client: WebClient): void {
+  const wrapped: Array<[keyof Console, (...args: unknown[]) => void, (...args: unknown[]) => void]> = [];
+  for (const [method, level] of CONSOLE_LEVELS) {
+    const original = console[method];
+    if (typeof original !== 'function') continue;
+    const wrapper = function (this: Console, ...args: unknown[]) {
+      try {
+        const text = args.slice(0, 8).map(formatConsoleArg).filter(Boolean).join(' ');
+        if (text) {
+          client.log(level, text.slice(0, MAX_CONSOLE_LENGTH), { category: 'console' });
+        }
+      } catch {
+        // 日志采集失败不能影响业务输出。
+      }
+      return original.apply(this, args);
+    };
+    console[method] = wrapper;
+    wrapped.push([method, wrapper, original]);
+  }
+  client.cleanups.push(() => {
+    for (const [method, wrapper, original] of wrapped) {
+      if (console[method] === wrapper) console[method] = original;
+    }
+  });
 }
 
 function hookFetch(client: WebClient): void {
