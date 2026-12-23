@@ -85,6 +85,8 @@ VITE_LOGBRIDGE_URL=ws://192.168.1.10:9527/ws
 
 使用 Cloudflare Tunnel 时，可将固定域名映射到运行 Hub 的电脑上的 `http://localhost:9527`。运行 `pnpm build` 和 `pnpm start` 后，Hub 可直接托管监控台。若使用其他反向代理，请把监控台的 `/ws`、`/api/` 和示例请求的 `/demo-backend/` 转发到同一个 Hub。HTTPS 页面请使用 `wss://`。
 
+开发时需要公网访问，改用 `pnpm dev:tunnel`，它会额外启动名为 `logbridge` 的 Cloudflare Tunnel，按 Ctrl + C 与本地服务一并停止。使用 Warp 终端时，可把 [scripts/warp/logbridge_dev.toml](scripts/warp/logbridge_dev.toml) 复制到 `~/.warp-oss/tab_configs/`（Warp-cn）或 `~/.warp/tab_configs/`（国际版），之后在标签栏的 `+` 菜单选择 **LogBridge Dev**，即可在左右两个窗格分别启动 `pnpm dev` 和 `cloudflared tunnel run logbridge`。
+
 临时直连时，在「远程诊断」中切换到 **手动连接**，填写 `192.168.1.10:9527` 或完整 WebSocket 地址，点击「连接 LogBridge」。这种方式跳过配对。
 
 > [!WARNING]
@@ -220,6 +222,7 @@ printf 'INFO traceId=tr-8f3a12 库存校验通过\n' | node packages/cli/dist/pi
 | 命令 | 用途 |
 | --- | --- |
 | `pnpm dev` | 启动 Hub、控制台和示例应用，默认端口分别为 9527、5173、5174 |
+| `pnpm dev:tunnel` | 启动 `pnpm dev` 的全部服务，并额外启动名为 `logbridge` 的 Cloudflare Tunnel |
 | `pnpm dev:server` / `pnpm dev:web` / `pnpm dev:demo` | 分别启动单个开发服务 |
 | `pnpm build` | 编译工作区，并重新生成三个独立 SDK |
 | `pnpm start` | 构建后由 Hub 托管控制台，访问 [localhost:9527](http://localhost:9527) |

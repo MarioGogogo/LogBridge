@@ -1,0 +1,27 @@
+# Warp Tab Config：一键打开 LogBridge 开发环境（本地服务 + Cloudflare Tunnel）
+#
+# 安装：复制到 Warp 数据目录下的 tab_configs/，之后在标签栏右侧的 + 菜单选择「LogBridge Dev」。
+#   Warp-cn      ~/.warp-oss/tab_configs/
+#   Warp 国际版  ~/.warp/tab_configs/
+# 换机器或换克隆目录时，同步修改下面两个 directory。
+
+name = "LogBridge Dev"
+title = "LogBridge Dev"
+
+[[panes]]
+id = "root"
+split = "horizontal"
+children = ["dev", "tunnel"]
+
+[[panes]]
+id = "dev"
+type = "terminal"
+directory = "~/Documents/Me/New_logs"
+commands = ["pnpm dev"]
+is_focused = true
+
+[[panes]]
+id = "tunnel"
+type = "terminal"
+directory = "~/Documents/Me/New_logs"
+commands = ["cloudflared tunnel run logbridge"]

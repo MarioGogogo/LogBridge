@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const children = [];
+// 传入 --tunnel 时顺带拉起 Cloudflare Tunnel，把本地 Hub 暴露到固定域名
+const tunnelName = process.argv.includes('--tunnel') ? 'logbridge' : null;
 
 function spawnPnpm(args, stdio) {
   // Windows cannot spawn npm's pnpm.cmd shim directly.
@@ -19,8 +21,7 @@ function spawnPnpm(args, stdio) {
   });
 }
 
-function run(name, args) {
-  const proc = spawnPnpm(args, ['ignore', 'pipe', 'pipe']);
+function start(name, proc) {
   children.push(proc);
 
   const prefix = `[${name}] `;
@@ -40,6 +41,25 @@ function run(name, args) {
     }
   });
   return proc;
+}
+
+function run(name, args) {
+  return start(name, spawnPnpm(args, ['ignore', 'pipe', 'pipe']));
+}
+
+function runTunnel(name) {
+  const proc = spawn('cloudflared', ['tunnel', 'run', name], {
+    cwd: rootDir,
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  proc.on('error', (err) => {
+    if (err.code === 'ENOENT') {
+      console.error('未找到 cloudflared 命令，公网隧道未启动，请先安装 cloudflared。');
+      return;
+    }
+    console.error(`[Tunnel] 启动失败: ${err.message}`);
+  });
+  return start('Tunnel', proc);
 }
 
 async function waitForServer(url, retries = 40) {
@@ -77,7 +97,9 @@ async function main() {
     }
   }
 
-  console.log('1/3 正在启动本地 Hub 服务 (端口 9527)...');
+  const total = tunnelName ? 4 : 3;
+
+  console.log(`1/${total} 正在启动本地 Hub 服务 (端口 9527)...`);
   run('Hub:9527', ['--filter', '@logbridge/server', 'dev']);
 
   const ok = await waitForServer('http://127.0.0.1:9527/api/health');
@@ -87,17 +109,25 @@ async function main() {
     return;
   }
 
-  console.log('2/3 正在启动 PC 企业监控后台 (端口 5173)...');
+  console.log(`2/${total} 正在启动 PC 企业监控后台 (端口 5173)...`);
   run('Web:5173', ['--filter', '@logbridge/web', 'dev']);
 
-  console.log('3/3 正在启动移动端 WebView 模拟 Demo (端口 5174)...');
+  console.log(`3/${total} 正在启动移动端 WebView 模拟 Demo (端口 5174)...`);
   run('Demo:5174', ['--filter', '@logbridge/demo-app', 'dev']);
+
+  if (tunnelName) {
+    console.log(`4/${total} 正在启动 Cloudflare Tunnel (${tunnelName})...`);
+    runTunnel(tunnelName);
+  }
 
   console.log('\n======================================================');
   console.log('  LogBridge 开发环境已全部启动！');
   console.log('  PC 监控后台   : http://localhost:5173');
   console.log('  模拟手机 Demo : http://localhost:5174');
   console.log('  Hub API / WS  : http://localhost:9527  |  ws://localhost:9527/ws');
+  if (tunnelName) {
+    console.log(`  公网隧道      : cloudflared tunnel run ${tunnelName}`);
+  }
   console.log('  按 Ctrl + C 停止全部服务');
   console.log('======================================================\n');
 }
